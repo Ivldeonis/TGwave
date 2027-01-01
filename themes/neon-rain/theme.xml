@@ -4,7 +4,7 @@
     <id>catalog.neon-rain</id>
     <name>Neon Rain</name>
     <author>TGWave</author>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <variant>dark</variant>
     <description>A rainy neon city after midnight.</description>
   </meta>
@@ -30,7 +30,7 @@
     <scrim>#99020818</scrim>
   </colors>
   <assets>
-    <background file="assets/background.webp" dim="0.4"/>
+    <background file="assets/background.webp" dim="0.40"/>
   </assets>
   <animations>
     <background type="aurora" durationMs="14000" intensity="0.62"/>

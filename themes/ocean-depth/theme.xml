@@ -4,7 +4,7 @@
     <id>catalog.ocean-depth</id>
     <name>Ocean Depth</name>
     <author>TGWave</author>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <variant>dark</variant>
     <description>Sun rays, bubbles and quiet blue depth.</description>
   </meta>
@@ -30,7 +30,7 @@
     <scrim>#9902172A</scrim>
   </colors>
   <assets>
-    <background file="assets/background.webp" dim="0.42"/>
+    <background file="assets/background.webp" dim="0.50"/>
   </assets>
   <animations>
     <background type="aurora" durationMs="14000" intensity="0.55"/>

@@ -4,7 +4,7 @@
     <id>catalog.sakura-spring</id>
     <name>Sakura Spring</name>
     <author>TGWave</author>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <variant>dark</variant>
     <description>Cherry blossom petals drifting at dawn.</description>
   </meta>
@@ -24,13 +24,13 @@
     <warning>#FBBF24</warning>
     <error>#FB7185</error>
     <seekPlayed>#FF8FAB</seekPlayed>
-    <seekBuffered>#E7B7CC</seekBuffered>
+    <seekBuffered>#F3D9E4</seekBuffered>
     <seekRemaining>#5A446E</seekRemaining>
     <waveform>#FFC2D4</waveform>
     <scrim>#99170E24</scrim>
   </colors>
   <assets>
-    <background file="assets/background.webp" dim="0.46"/>
+    <background file="assets/background.webp" dim="0.48"/>
   </assets>
   <animations>
     <background type="aurora" durationMs="14000" intensity="0.55"/>

@@ -4,7 +4,7 @@
     <id>catalog.desert-sunset</id>
     <name>Desert Sunset</name>
     <author>TGWave</author>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <variant>dark</variant>
     <description>Warm dunes, a low sun and rising embers.</description>
   </meta>
@@ -30,7 +30,7 @@
     <scrim>#991A0C18</scrim>
   </colors>
   <assets>
-    <background file="assets/background.webp" dim="0.44"/>
+    <background file="assets/background.webp" dim="0.46"/>
   </assets>
   <animations>
     <background type="gradientDrift" durationMs="14000" intensity="0.55"/>
