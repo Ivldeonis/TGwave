@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="360" height="220" viewBox="0 0 360 220">
-<rect width="360" height="220" rx="24" fill="#F6F3EC"/>
-<rect x="24" y="24" width="312" height="120" rx="20" fill="#FFFFFF"/>
-<rect x="30" y="92.0" width="10" height="36" rx="5" fill="#D97706"/><rect x="52" y="78.0" width="10" height="64" rx="5" fill="#D97706"/><rect x="74" y="64.0" width="10" height="92" rx="5" fill="#D97706"/><rect x="96" y="83.0" width="10" height="54" rx="5" fill="#D97706"/><rect x="118" y="72.0" width="10" height="76" rx="5" fill="#D97706"/><rect x="140" y="88.0" width="10" height="44" rx="5" fill="#D97706"/>
-<circle cx="292" cy="84" r="26" fill="#B45309"/>
-<path d="M284 70 L308 84 L284 98 Z" fill="#FFFFFF"/>
-<rect x="24" y="164" width="150" height="28" rx="14" fill="#FDE8C8"/>
-<text x="24" y="212" font-family="sans-serif" font-size="15" fill="#211A12">Porcelain Light</text>
-</svg>
