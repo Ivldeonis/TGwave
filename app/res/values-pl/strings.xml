@@ -16,6 +16,8 @@
     <string name="tab_sources">Źródła</string>
     <string name="tab_playlists">Playlisty</string>
     <string name="tab_cache">Pamięć</string>
+    <string name="tab_settings">Ustawienia</string>
+    <string name="settings_title">Ustawienia</string>
     <string name="search_sources">Szukaj źródeł</string>
     <string name="search_tracks">Szukaj utworów</string>
     <string name="filter_all">Wszystkie</string>

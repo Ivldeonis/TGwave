@@ -67,7 +67,7 @@ object Th {
 
 class MainActivity : Activity() {
 
-    private enum class Screen { LANGUAGE, AUTH, SOURCES, ROOMS, TRACKS, PLAYLISTS, PLAYLIST_TRACKS, CACHE, PLAYER }
+    private enum class Screen { LANGUAGE, AUTH, SOURCES, ROOMS, TRACKS, PLAYLISTS, PLAYLIST_TRACKS, CACHE, SETTINGS, PLAYER }
 
     private var screen = Screen.AUTH
     private var tab = Screen.SOURCES
@@ -365,7 +365,8 @@ class MainActivity : Activity() {
         val items = listOf(
             Triple(Screen.SOURCES, R.string.tab_sources, Icon.LAYERS),
             Triple(Screen.PLAYLISTS, R.string.tab_playlists, Icon.LIST),
-            Triple(Screen.CACHE, R.string.tab_cache, Icon.CACHE)
+            Triple(Screen.CACHE, R.string.tab_cache, Icon.CACHE),
+            Triple(Screen.SETTINGS, R.string.tab_settings, Icon.SETTINGS)
         )
         for ((s, labelRes, icon) in items) {
             val selected = tab == s
@@ -385,7 +386,7 @@ class MainActivity : Activity() {
             }
             item.addView(iconView, LinearLayout.LayoutParams(dp(24), dp(22)))
             item.addView(text(
-                getString(labelRes), 11f,
+                getString(labelRes), 10.5f,
                 if (selected) Th.accent else Th.textSecondary, selected
             ).apply {
                 maxLines = 1
@@ -517,6 +518,7 @@ class MainActivity : Activity() {
             Screen.PLAYLISTS -> playlistsView()
             Screen.PLAYLIST_TRACKS -> playlistTracksView()
             Screen.CACHE -> cacheView()
+            Screen.SETTINGS -> settingsView()
             Screen.PLAYER -> playerView()
         }
         content.addView(view, FrameLayout.LayoutParams(-1, -1))
@@ -930,7 +932,7 @@ class MainActivity : Activity() {
             setPadding(dp(12), 0, 0, 0)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         titleRow.addView(iconButton(Icon.PALETTE, Th.textSecondary, R.string.appearance) {
-            showTab(Screen.CACHE)
+            showTab(Screen.SETTINGS)
         })
         col.addView(titleRow)
         // v0.4: home is decluttered — no hero card, no "continue" duplicate
@@ -1676,8 +1678,6 @@ class MainActivity : Activity() {
         col.addView(statsCard, LinearLayout.LayoutParams(-1, -2))
         refreshCacheStats()
         cacheModeSection(col)
-        visibilitySection(col)
-        appearanceSection(col)
 
         col.addView(text(getString(R.string.cache_limit), 15f, Th.textPrimary, true)
             .apply { setPadding(0, dp(18), 0, dp(8)) })
@@ -1730,10 +1730,16 @@ class MainActivity : Activity() {
         })
         col.addView(pinRow)
 
-        col.addView(text(getString(R.string.battery_title), 16f, Th.textPrimary, true)
-            .apply { setPadding(0, dp(24), 0, dp(6)) })
-        col.addView(text(getString(R.string.battery_body), 14f, Th.textSecondary))
+        return scroll
+    }
 
+
+
+    /** Settings tab (v0.4.1): everything that is not cache itself. */
+    private fun settingsView(): View {
+        val (scroll, col) = scrollColumn()
+        col.addView(text(getString(R.string.settings_title), 26f, Th.textPrimary, true)
+            .apply { setPadding(0, 0, 0, dp(6)) })
         col.addView(text(getString(R.string.language), 16f, Th.textPrimary, true)
             .apply { setPadding(0, dp(24), 0, dp(8)) })
         val langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1752,6 +1758,12 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(langRow)
         })
+
+        appearanceSection(col)
+        visibilitySection(col)
+        col.addView(text(getString(R.string.battery_title), 16f, Th.textPrimary, true)
+            .apply { setPadding(0, dp(24), 0, dp(6)) })
+        col.addView(text(getString(R.string.battery_body), 14f, Th.textSecondary))
 
         col.addView(text(getString(R.string.support_title), 16f, Th.textPrimary, true)
             .apply { setPadding(0, dp(24), 0, dp(6)) })
@@ -1773,7 +1785,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-2, -2))
 
         col.addView(text(
-            getString(R.string.version, "0.4", "1.8.73"),
+            getString(R.string.version, "0.4.1", "1.8.73"),
             13f, Th.textSecondary
         ).apply { setPadding(0, dp(24), 0, dp(10)) })
 
@@ -1788,7 +1800,6 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-2, -2))
         return scroll
     }
-
 
     /** Cache policy choice (v0.4): favorites only / smart LRU / none. */
     private fun cacheModeSection(col: LinearLayout) {
@@ -2321,6 +2332,28 @@ class MainActivity : Activity() {
         col.addView(header)
 
         // Cover card with soft amber glow behind it.
+        // v0.4.1 fix: the glow used MATCH_PARENT height inside a
+        // wrap_content FrameLayout, so the wrap measured as tall as the
+        // whole remaining screen and pushed title/controls/wave off-screen
+        // (user screenshot 2027-01-01). The wrap now has an exact height
+        // derived from a height budget: everything below the cover is
+        // reserved first, the cover takes what is left. Glow is only a
+        // background layer inside that fixed box.
+        val dm = resources.displayMetrics
+        val widthDp = (dm.widthPixels / dm.density).toInt()
+        val heightDp = (dm.heightPixels / dm.density).toInt()
+        // Reserve for header, title (2 lines), performer, source chip,
+        // seek + times, controls, secondary row, wave, paddings/margins.
+        // Grow the reserve with the system font scale so large text
+        // shrinks the cover, never the controls.
+        val fontExtra = ((resources.configuration.fontScale - 1f).coerceAtLeast(0f) * 160).toInt()
+        // On short screens the wave strip shrinks first, then the cover;
+        // controls are never compressed or pushed off-screen.
+        val waveDp = if (heightDp < 720) 22 else 46
+        val reservedDp = 492 - (46 - waveDp) + fontExtra +
+            if (Playback.isBuffering) 38 else 0
+        val coverDp = minOf(widthDp - 64, heightDp - reservedDp)
+            .coerceIn(72, 330)
         val coverWrap = FrameLayout(this)
         val glow = View(this).apply {
             background = GradientDrawable(
@@ -2331,18 +2364,13 @@ class MainActivity : Activity() {
         coverWrap.addView(glow, FrameLayout.LayoutParams(-1, -1).apply {
             setMargins(dp(10), dp(16), dp(10), 0)
         })
-        val dm = resources.displayMetrics
-        val coverDp = minOf(
-            (dm.widthPixels / dm.density).toInt() - 48,
-            ((dm.heightPixels / dm.density) * 0.335f).toInt()
-        ).coerceIn(200, 340)
         coverWrap.addView(
             CoverView(this, t.title + t.performer, t.thumbFileId, t.miniThumb, 28),
-            FrameLayout.LayoutParams(dp(coverDp), dp(coverDp), Gravity.CENTER_HORIZONTAL).apply {
+            FrameLayout.LayoutParams(dp(coverDp), dp(coverDp), Gravity.CENTER).apply {
                 setMargins(dp(4), dp(6), dp(4), dp(6))
             }
         )
-        col.addView(coverWrap, LinearLayout.LayoutParams(-1, -2).apply {
+        col.addView(coverWrap, LinearLayout.LayoutParams(-1, dp(coverDp + 12)).apply {
             topMargin = dp(6); bottomMargin = dp(12)
         })
 
@@ -2526,7 +2554,7 @@ class MainActivity : Activity() {
         col.addView(secondary)
 
         val wave = ReactiveWaveView(this).apply { waveEnabled = waveAllowed() }
-        col.addView(wave, LinearLayout.LayoutParams(-1, dp(46)).apply {
+        col.addView(wave, LinearLayout.LayoutParams(-1, dp(waveDp)).apply {
             topMargin = dp(10)
         })
 

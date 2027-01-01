@@ -11,8 +11,8 @@ R8=$SDK/cmdline-tools/latest/lib/r8.jar
 KOTLINC=$HOME/workspace/apps/qwen-voice-apk/tools/kotlinc/bin/kotlinc
 STDLIB=$HOME/workspace/apps/qwen-voice-apk/tools/kotlinc/lib/kotlin-stdlib.jar
 TD_SRC=$HOME/workspace/tools/tdlib-build/td/example/android/tdlib/java/org/drinkless/tdlib
-VERSION_NAME=0.4
-VERSION_CODE=5
+VERSION_NAME=0.4.1
+VERSION_CODE=6
 OUT=tgwave-$VERSION_NAME.apk
 
 # Telegram API credentials come from local.properties (never committed).

@@ -25,7 +25,7 @@ import kotlin.math.sin
 enum class Icon {
     PLAY, PAUSE, NEXT, PREV, SHUFFLE, REPEAT, REPEAT_ONE, HEART, HEART_FILLED,
     PLUS, PIN, PIN_FILLED, QUEUE, CHEVRON_DOWN, CHEVRON_RIGHT, SEARCH,
-    LAYERS, LIST, CACHE, DOWNLOAD, WAVE, PALETTE, GLOBE, TRASH, CHECK
+    LAYERS, LIST, CACHE, DOWNLOAD, WAVE, PALETTE, GLOBE, TRASH, CHECK, SETTINGS
 }
 
 fun drawIcon(canvas: Canvas, icon: Icon, cx: Float, cy: Float, size: Float, color: Int) {
@@ -177,6 +177,15 @@ fun drawIcon(canvas: Canvas, icon: Icon, cx: Float, cy: Float, size: Float, colo
         Icon.CHECK -> canvas.drawPath(path {
             moveTo(4.5f, 12.5f); lineTo(9.5f, 17.5f); lineTo(19.5f, 6.5f)
         }, stroke)
+        Icon.SETTINGS -> {
+            // Sliders: three tracks with knobs.
+            canvas.drawLine(4f, 7f, 20f, 7f, stroke)
+            canvas.drawLine(4f, 12f, 20f, 12f, stroke)
+            canvas.drawLine(4f, 17f, 20f, 17f, stroke)
+            canvas.drawCircle(9f, 7f, 2.4f, fill)
+            canvas.drawCircle(15f, 12f, 2.4f, fill)
+            canvas.drawCircle(7f, 17f, 2.4f, fill)
+        }
         Icon.WAVE -> {
             val hs = floatArrayOf(5f, 9f, 13f, 17f, 11f, 15f, 7f)
             hs.forEachIndexed { i, h ->

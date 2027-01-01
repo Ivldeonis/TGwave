@@ -25,6 +25,9 @@ object ThemeCatalog {
         val sizeBytes: Long,
         val downloadUrl: String,
         val sha256: String,
+        val releaseAssetUrl: String = "",
+        val releaseAssetSha256: String = "",
+        val releaseAssetSizeBytes: Long = 0,
         val colors: Map<String, Int>
     )
 
@@ -38,7 +41,7 @@ object ThemeCatalog {
         conn.connectTimeout = 12000
         conn.readTimeout = 20000
         conn.instanceFollowRedirects = true
-        conn.setRequestProperty("User-Agent", "TGWave/0.4")
+        conn.setRequestProperty("User-Agent", "TGWave/0.4.1")
         try {
             if (conn.responseCode !in 200..299) {
                 throw IllegalStateException("HTTP " + conn.responseCode)
@@ -92,6 +95,9 @@ object ThemeCatalog {
                         sizeBytes = o.optLong("sizeBytes"),
                         downloadUrl = o.optString("downloadUrl"),
                         sha256 = o.optString("sha256").lowercase(),
+                        releaseAssetUrl = o.optString("releaseAssetUrl"),
+                        releaseAssetSha256 = o.optString("releaseAssetSha256").lowercase(),
+                        releaseAssetSizeBytes = o.optLong("releaseAssetSizeBytes"),
                         colors = colors
                     )
                 )
@@ -110,16 +116,34 @@ object ThemeCatalog {
      * network/hash problems.
      */
     fun install(entry: Entry): ThemeDef {
-        if (!entry.downloadUrl.startsWith("https://")) {
-            throw IllegalStateException("bad url")
+        // Prefer the zip pack from the GitHub Release (releaseAssetUrl,
+        // verified against releaseAssetSha256); fall back to the plain
+        // theme.xml downloadUrl if the release asset is unreachable.
+        val candidates = mutableListOf<Pair<String, String>>()
+        if (entry.releaseAssetUrl.startsWith("https://")) {
+            candidates.add(entry.releaseAssetUrl to entry.releaseAssetSha256)
         }
-        val bytes = get(entry.downloadUrl, 8 * 1024 * 1024)
-        if (entry.sha256.isNotEmpty() && sha256(bytes) != entry.sha256) {
-            throw IllegalStateException("hash mismatch")
+        if (entry.downloadUrl.startsWith("https://")) {
+            candidates.add(entry.downloadUrl to entry.sha256)
         }
-        val isZip = bytes.size > 4 && bytes[0] == 'P'.code.toByte() &&
-            bytes[1] == 'K'.code.toByte()
-        return if (isZip) Themes.parseZip(bytes)
-        else Themes.parseXml(String(bytes, Charsets.UTF_8))
+        if (candidates.isEmpty()) throw IllegalStateException("bad url")
+        var lastError: Throwable? = null
+        for ((url, expectedSha) in candidates) {
+            try {
+                val bytes = get(url, 8 * 1024 * 1024)
+                if (expectedSha.isNotEmpty() && sha256(bytes) != expectedSha) {
+                    throw IllegalStateException("hash mismatch")
+                }
+                val isZip = bytes.size > 4 && bytes[0] == 'P'.code.toByte() &&
+                    bytes[1] == 'K'.code.toByte()
+                Logg.log("Theme catalog install ${entry.id} from $url (${bytes.size} B, zip=$isZip)")
+                return if (isZip) Themes.parseZip(bytes)
+                else Themes.parseXml(String(bytes, Charsets.UTF_8))
+            } catch (e: Throwable) {
+                Logg.log("Theme catalog candidate failed $url: ${e.message}")
+                lastError = e
+            }
+        }
+        throw lastError ?: IllegalStateException("network")
     }
 }

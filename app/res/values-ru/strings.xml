@@ -16,6 +16,8 @@
     <string name="tab_sources">Источники</string>
     <string name="tab_playlists">Плейлисты</string>
     <string name="tab_cache">Кеш</string>
+    <string name="tab_settings">Настройки</string>
+    <string name="settings_title">Настройки</string>
     <string name="search_sources">Поиск источников</string>
     <string name="search_tracks">Поиск треков</string>
     <string name="filter_all">Все</string>

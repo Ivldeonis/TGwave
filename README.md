@@ -21,7 +21,7 @@ No public app release yet.
 ## Themes
 
 - `themes/catalog/index.json` — the catalog the app reads
-  (Settings → Cache → Appearance → Theme catalog). Each entry is
+  (Settings → Appearance → Theme catalog). Each entry is
   hash-verified (SHA-256) before install and validated like a manual
   theme import.
 - `themes/<theme-id>/theme.xml` — theme packs (colors + animation),
