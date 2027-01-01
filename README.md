@@ -53,6 +53,16 @@ No public app release yet.
 - Favorites, playlists, queue, shuffle and repeat across sources.
 - Built-in, imported and downloadable themes, including animated ones.
 - Interface languages: English, Ukrainian, Russian, Polish.
+- Big rooms (thousands of tracks) scroll in a virtualized list with a
+  local metadata cache, position indicator and jump to top/bottom.
+- Sleep timer with fade-out, playback speed, visualizer styles
+  (bars/line/ring) and a fullscreen effects mode.
+- Local listening statistics (most/recently played), one-file JSON
+  backup export/import, "+N new" badges on pinned sources, track
+  availability checks, and writing to music bots (including inline
+  buttons) from the bot's track list.
+- Media notification / lock screen: real cover art, progress and seek,
+  source name and a favorite (heart) action.
 
 ## Support
 
@@ -68,7 +78,7 @@ build it yourself from the official repository:
 
 - Source: https://github.com/tdlib/td at commit
   `ee3379b451a1abcbaec374481991b5edcb3e412f` (TDLib 1.8.73), the exact
-  version TGWave 0.5 is built and tested with.
+  version TGWave 0.6 is built and tested with.
 - Recipe: the official `example/android` build (RelWithDebInfo,
   `-flto -Oz`, static OpenSSL 1.1.1w, `c++_static`), arm64-v8a only,
   Android API 28. On memory-tight machines thin LTO

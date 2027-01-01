@@ -58,8 +58,13 @@ data class Track(
     val sourceTopicId: Int = 0,
     val sourceKind: String = "",
     val thumbFileId: Int = 0,
-    val miniThumb: String = ""
+    val miniThumb: String = "",
+    val dateSec: Int = 0,
+    val unavailable: Boolean = false
 ) {
+    /** Stable identity across restarts/file-id rotation. */
+    val key: String get() = if (uniqueId.isNotEmpty()) uniqueId else "$chatId:$messageId"
+
     fun toJson(): JSONObject = JSONObject()
         .put("chatId", chatId).put("messageId", messageId).put("fileId", fileId)
         .put("uniqueId", uniqueId).put("title", title).put("performer", performer)
@@ -67,7 +72,8 @@ data class Track(
         .put("sourceTitle", sourceTitle)
         .put("sourceChatId", sourceChatId).put("sourceTopicId", sourceTopicId)
         .put("sourceKind", sourceKind).put("thumbFileId", thumbFileId)
-        .put("miniThumb", miniThumb)
+        .put("miniThumb", miniThumb).put("dateSec", dateSec)
+        .put("unavailable", unavailable)
 
     companion object {
         fun fromJson(o: JSONObject): Track = Track(
@@ -75,7 +81,8 @@ data class Track(
             o.optString("uniqueId"), o.optString("title"), o.optString("performer"),
             o.optInt("durationSec"), o.optLong("sizeBytes"), o.optString("sourceTitle"),
             o.optLong("sourceChatId"), o.optInt("sourceTopicId"),
-            o.optString("sourceKind"), o.optInt("thumbFileId"), o.optString("miniThumb")
+            o.optString("sourceKind"), o.optInt("thumbFileId"), o.optString("miniThumb"),
+            o.optInt("dateSec"), o.optBoolean("unavailable")
         )
 
         fun fromMessage(m: TdApi.Message, source: Source): Track? {
@@ -95,7 +102,7 @@ data class Track(
                 title, a.performer ?: "", a.duration,
                 if (a.audio.size > 0) a.audio.size else a.audio.expectedSize,
                 source.title, source.chatId, source.topicId, source.kind.name,
-                thumb?.id ?: 0, mini
+                thumb?.id ?: 0, mini, m.date
             )
         }
     }
@@ -128,6 +135,20 @@ object Store {
     var showSaved: Boolean = true
     /** Selected Telegram folder ids; empty = no folder restriction. */
     val selectedFolderIds = mutableSetOf<Int>()
+    // v0.6 player settings (one place in Settings).
+    var visualizerType: String = "bars" // bars | line | ring | off
+    var showWave: Boolean = true
+    var showSourceChip: Boolean = true
+    var playbackSpeed: Float = 1f
+    var defaultRepeat: Int = 0 // 0 off, 1 all, 2 one
+    var defaultShuffle: Boolean = false
+    /** Local listening history, newest first. Never leaves the phone. */
+    val history = mutableListOf<PlayEvent>()
+    /** Per pinned source: baseline for the "+N new" badge. */
+    val sourceMarks = LinkedHashMap<String, SourceMark>()
+    /** Track keys a scan proved unavailable (deleted / no longer audio). */
+    val unavailableKeys = mutableSetOf<String>()
+
     /** Every track file we have seen, so cache policy can delete non-favorites. */
     val knownTracks = LinkedHashMap<Int, Track>()
 
@@ -136,8 +157,55 @@ object Store {
         for (t in tracks) if (t.fileId != 0 && knownTracks[t.fileId]?.uniqueId != t.uniqueId) {
             knownTracks[t.fileId] = t; changed = true
         }
+        // Bound memory/disk: cache policy only needs recent file ids.
+        while (knownTracks.size > 1200) knownTracks.remove(knownTracks.keys.first())
         if (changed) save()
     }
+
+    /** Record a real play for local statistics (deduped within a minute). */
+    fun recordPlay(t: Track) {
+        val now = System.currentTimeMillis()
+        val head = history.firstOrNull()
+        if (head != null && head.track.key == t.key && now - head.at < 60_000) {
+            history[0] = PlayEvent(t, now)
+        } else {
+            history.add(0, PlayEvent(t, now))
+            while (history.size > 500) history.removeAt(history.size - 1)
+        }
+        save()
+    }
+
+    fun clearHistory() {
+        history.clear()
+        save()
+    }
+
+    private fun playStats(): List<Logic.PlayStat> =
+        Logic.aggregatePlays(history.map { it.track.key to it.at })
+
+    private fun trackForKey(key: String): Track? =
+        history.firstOrNull { it.track.key == key }?.track
+            ?: favorites.firstOrNull { it.key == key }
+
+    fun mostPlayed(limit: Int = 100): List<Pair<Track, Int>> =
+        Logic.rankMostPlayed(playStats(), limit)
+            .mapNotNull { st -> trackForKey(st.key)?.let { it to st.count } }
+
+    fun recentlyPlayed(limit: Int = 100): List<Track> =
+        Logic.rankRecent(playStats(), limit).mapNotNull { trackForKey(it.key) }
+
+    fun markOpened(source: Source, total: Int) {
+        val old = sourceMarks[source.key]
+        sourceMarks[source.key] = SourceMark(
+            totalAtOpen = if (total >= 0) total else (old?.totalAtOpen ?: -1),
+            newCount = 0,
+            lastOpenedAt = System.currentTimeMillis(),
+            lastCheckedAt = old?.lastCheckedAt ?: 0
+        )
+        save()
+    }
+
+    fun newBadge(source: Source): Int = sourceMarks[source.key]?.newCount ?: 0
     fun favoriteFileIds(): Set<Int> = favorites.map { it.fileId }.toSet()
     fun kindVisible(kind: SourceKind): Boolean = when (kind) {
         SourceKind.GROUP, SourceKind.ROOM -> showGroups
@@ -251,6 +319,35 @@ object Store {
                 favorites.forEach { if (it.fileId != 0) knownTracks[it.fileId] = it }
                 playlists.forEach { pl -> pl.tracks.forEach {
                     if (it.fileId != 0) knownTracks[it.fileId] = it } }
+                visualizerType = root.optString("visualizerType", "bars")
+                showWave = root.optBoolean("showWave", true)
+                showSourceChip = root.optBoolean("showSourceChip", true)
+                playbackSpeed = Logic.clampSpeed(root.optDouble("playbackSpeed", 1.0).toFloat())
+                defaultRepeat = root.optInt("defaultRepeat", 0).coerceIn(0, 2)
+                defaultShuffle = root.optBoolean("defaultShuffle", false)
+                history.clear()
+                val histArr = root.optJSONArray("history") ?: JSONArray()
+                for (i in 0 until histArr.length()) {
+                    val o = histArr.optJSONObject(i) ?: continue
+                    val tObj = o.optJSONObject("track") ?: continue
+                    history.add(PlayEvent(Track.fromJson(tObj), o.optLong("at")))
+                }
+                sourceMarks.clear()
+                val marksObj = root.optJSONObject("sourceMarks")
+                if (marksObj != null) {
+                    val keys = marksObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val o = marksObj.optJSONObject(k) ?: continue
+                        sourceMarks[k] = SourceMark(
+                            o.optInt("totalAtOpen", -1), o.optInt("newCount", 0),
+                            o.optLong("lastOpenedAt"), o.optLong("lastCheckedAt")
+                        )
+                    }
+                }
+                unavailableKeys.clear()
+                val unArr = root.optJSONArray("unavailableKeys") ?: JSONArray()
+                for (i in 0 until unArr.length()) unavailableKeys.add(unArr.optString(i))
                 importedThemes.clear()
                 val themesArr = root.optJSONArray("importedThemes") ?: JSONArray()
                 for (i in 0 until themesArr.length()) {
@@ -278,42 +375,97 @@ object Store {
         }
     }
 
-    @Synchronized
+    private val saveExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "tgwave-store").apply { isDaemon = true }
+    }
+
+    /**
+     * Persist library.json off the UI thread. A snapshot of references is
+     * taken on the caller; JSON building + disk write happen on one
+     * background thread, so paging a 3500-track room never stalls scroll.
+     */
     fun save() {
+        if (!initialized) return
+        val snap = Snapshot(
+            favorites.toList(), playlists.map { Playlist(it.name, it.tracks.toMutableList()) },
+            knownTracks.values.toList().takeLast(1200), importedThemes.toList(), pinned.toList(),
+            history.toList(), LinkedHashMap(sourceMarks), unavailableKeys.toSet(),
+            selectedFolderIds.toSet()
+        )
+        val scalars = listOf<Any>(
+            cacheLimitBytes, pinFavorites, language, languageChosen, themeId, themeAnimation,
+            themeResetV04, cacheMode, cacheCleanupV04Done, showGroups, showChannels, showBots,
+            showPrivate, showSaved, visualizerType, showWave, showSourceChip, playbackSpeed,
+            defaultRepeat, defaultShuffle
+        )
+        saveExecutor.execute { writeLibrary(snap, scalars) }
+    }
+
+    /** Block until queued saves are on disk (backup import / export). */
+    fun flushSave() {
+        try {
+            saveExecutor.submit { }.get(5, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private data class Snapshot(
+        val favorites: List<Track>, val playlists: List<Playlist>,
+        val known: List<Track>, val themes: List<ThemeDef>, val pinned: List<PinnedSource>,
+        val history: List<PlayEvent>, val marks: Map<String, SourceMark>,
+        val unavailable: Set<String>, val folders: Set<Int>
+    )
+
+    private fun writeLibrary(snap: Snapshot, v: List<Any>) {
         try {
             val root = JSONObject()
-            root.put("favorites", JSONArray().also { a -> favorites.forEach { a.put(it.toJson()) } })
+            root.put("favorites", JSONArray().also { a -> snap.favorites.forEach { a.put(it.toJson()) } })
             root.put("playlists", JSONArray().also { a ->
-                playlists.forEach { p ->
+                snap.playlists.forEach { p ->
                     a.put(JSONObject().put("name", p.name)
                         .put("tracks", JSONArray().also { t -> p.tracks.forEach { t.put(it.toJson()) } }))
                 }
             })
-            root.put("cacheLimitBytes", cacheLimitBytes)
-            root.put("pinFavorites", pinFavorites)
-            root.put("language", language)
-            root.put("languageChosen", languageChosen)
-            root.put("themeId", themeId)
-            root.put("themeAnimation", themeAnimation)
-            root.put("themeResetV04", themeResetV04)
-            root.put("cacheMode", cacheMode)
-            root.put("cacheCleanupV04Done", cacheCleanupV04Done)
-            root.put("showGroups", showGroups)
-            root.put("showChannels", showChannels)
-            root.put("showBots", showBots)
-            root.put("showPrivate", showPrivate)
-            root.put("showSaved", showSaved)
-            root.put("selectedFolderIds", JSONArray(selectedFolderIds.toList()))
+            root.put("cacheLimitBytes", v[0]); root.put("pinFavorites", v[1])
+            root.put("language", v[2]); root.put("languageChosen", v[3])
+            root.put("themeId", v[4]); root.put("themeAnimation", v[5])
+            root.put("themeResetV04", v[6]); root.put("cacheMode", v[7])
+            root.put("cacheCleanupV04Done", v[8]); root.put("showGroups", v[9])
+            root.put("showChannels", v[10]); root.put("showBots", v[11])
+            root.put("showPrivate", v[12]); root.put("showSaved", v[13])
+            root.put("visualizerType", v[14]); root.put("showWave", v[15])
+            root.put("showSourceChip", v[16]); root.put("playbackSpeed", (v[17] as Float).toDouble())
+            root.put("defaultRepeat", v[18]); root.put("defaultShuffle", v[19])
+            root.put("selectedFolderIds", JSONArray(snap.folders.toList()))
+            // knownTracks only feeds cache cleanup: no minithumbnails on disk.
             root.put("knownTracks", JSONArray().also { a ->
-                knownTracks.values.toList().takeLast(2000).forEach { a.put(it.toJson()) } })
-            root.put("importedThemes", Themes.importedToJson(importedThemes))
-            root.put("pinnedList", JSONArray().also { a -> pinned.forEach { a.put(it.toJson()) } })
-            root.put("pinnedSources", JSONArray(pinned.map { it.key }))
-            File(dir, "library.json").writeText(root.toString())
+                snap.known.forEach { a.put(it.copy(miniThumb = "").toJson()) } })
+            root.put("history", JSONArray().also { a ->
+                snap.history.forEach { e ->
+                    a.put(JSONObject().put("at", e.at)
+                        .put("track", e.track.copy(miniThumb = "").toJson()))
+                }
+            })
+            root.put("sourceMarks", JSONObject().also { o ->
+                snap.marks.forEach { (k, m) ->
+                    o.put(k, JSONObject().put("totalAtOpen", m.totalAtOpen)
+                        .put("newCount", m.newCount).put("lastOpenedAt", m.lastOpenedAt)
+                        .put("lastCheckedAt", m.lastCheckedAt))
+                }
+            })
+            root.put("unavailableKeys", JSONArray(snap.unavailable.toList()))
+            root.put("importedThemes", Themes.importedToJson(snap.themes))
+            root.put("pinnedList", JSONArray().also { a -> snap.pinned.forEach { a.put(it.toJson()) } })
+            root.put("pinnedSources", JSONArray(snap.pinned.map { it.key }))
+            val tmp = File(dir, "library.json.tmp")
+            tmp.writeText(root.toString())
+            tmp.renameTo(File(dir, "library.json"))
         } catch (e: Throwable) {
             Logg.log("Store save failed: ${e.message}")
         }
     }
+
+    val filesDir: File get() = dir
 
     fun isFavorite(t: Track): Boolean =
         favorites.any { it.uniqueId.isNotEmpty() && it.uniqueId == t.uniqueId }
@@ -329,12 +481,20 @@ object Store {
     }
 
     fun saveQueue(queue: List<Track>, index: Int, positionMs: Long) {
-        try {
-            val root = JSONObject()
-                .put("index", index).put("positionMs", positionMs)
-                .put("tracks", JSONArray().also { a -> queue.forEach { a.put(it.toJson()) } })
-            File(dir, "queue.json").writeText(root.toString())
-        } catch (_: Throwable) {
+        if (!initialized) return
+        val copy = queue.toList()
+        saveExecutor.execute {
+            try {
+                val root = JSONObject()
+                    .put("index", index).put("positionMs", positionMs)
+                    .put("tracks", JSONArray().also { a ->
+                        copy.forEach { a.put(it.copy(miniThumb = "").toJson()) }
+                    })
+                val tmp = File(dir, "queue.json.tmp")
+                tmp.writeText(root.toString())
+                tmp.renameTo(File(dir, "queue.json"))
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -352,6 +512,15 @@ object Store {
         }
     }
 }
+
+data class PlayEvent(val track: Track, val at: Long)
+
+data class SourceMark(
+    val totalAtOpen: Int = -1,
+    val newCount: Int = 0,
+    val lastOpenedAt: Long = 0,
+    val lastCheckedAt: Long = 0
+)
 
 enum class SourceKind { GROUP, ROOM, CHANNEL, BOT, PRIVATE, SAVED }
 
@@ -405,6 +574,8 @@ object Td : Client.ResultHandler {
     val authListeners = CopyOnWriteArrayList<(TdApi.AuthorizationState) -> Unit>()
     val chatsListeners = CopyOnWriteArrayList<() -> Unit>()
     val fileListeners = CopyOnWriteArrayList<(TdApi.File) -> Unit>()
+    /** New/edited messages (bot replies, new tracks). Main thread. */
+    val messageListeners = CopyOnWriteArrayList<(TdApi.Message) -> Unit>()
 
     val chats = LinkedHashMap<Long, TdApi.Chat>()
     val users = HashMap<Long, TdApi.User>()
@@ -491,6 +662,15 @@ object Td : Client.ResultHandler {
                 }
                 Logg.log("Chat folders: " + folders.joinToString { f -> f.first.toString() + "=" + f.second })
                 notifyChats()
+            }
+            is TdApi.UpdateNewMessage -> {
+                val m = result.message
+                main.post { messageListeners.forEach { it(m) } }
+            }
+            is TdApi.UpdateMessageContent -> {
+                send(TdApi.GetMessage(result.chatId, result.messageId)) { r ->
+                    if (r is TdApi.Message) messageListeners.forEach { it(r) }
+                }
             }
             is TdApi.UpdateForumTopic -> {
                 topicsRequested.remove(result.chatId)
@@ -832,7 +1012,70 @@ object Td : Client.ResultHandler {
         return freed
     }
 
-    fun str(resId: Int): String = appCtx.getString(resId)
+    /**
+     * Re-read a track's message from Telegram and rebuild the track with a
+     * fresh file id (file ids rotate across restarts). Callback gets the
+     * refreshed track, or null when the message is gone / no longer audio.
+     * Metadata only: nothing is downloaded.
+     */
+    fun refreshTrack(t: Track, cb: (Track?) -> Unit) {
+        if (t.chatId == 0L || t.messageId == 0L) { cb(null); return }
+        send(TdApi.GetMessage(t.chatId, t.messageId)) { r ->
+            when (r) {
+                is TdApi.Message -> {
+                    val src = Source(
+                        if (t.sourceChatId != 0L) t.sourceChatId else t.chatId,
+                        t.sourceTopicId, t.sourceTitle,
+                        runCatching { SourceKind.valueOf(t.sourceKind) }
+                            .getOrDefault(SourceKind.PRIVATE), ""
+                    )
+                    val fresh = Track.fromMessage(r, src)
+                    if (fresh != null) {
+                        val content = r.content as TdApi.MessageAudio
+                        synchronized(files) { files[fresh.fileId] = content.audio.audio }
+                        Logg.log("Track refreshed: ${t.title} file ${t.fileId} -> ${fresh.fileId}")
+                    } else {
+                        Logg.log("Track message no longer audio: ${t.title}")
+                    }
+                    cb(fresh)
+                }
+                is TdApi.Error -> {
+                    Logg.log("GetMessage ${t.chatId}/${t.messageId}: ${r.message}")
+                    cb(null)
+                }
+                else -> cb(null)
+            }
+        }
+    }
+
+    /** Send a plain text/command to a bot chat, from the user's account. */
+    fun sendBotText(chatId: Long, text: String, cb: (String?) -> Unit) {
+        send(
+            TdApi.SendMessage(
+                chatId, null, null, null, null,
+                TdApi.InputMessageText(TdApi.FormattedText(text, emptyArray()), null, true)
+            )
+        ) { r ->
+            when (r) {
+                is TdApi.Message -> cb(null)
+                is TdApi.Error -> cb(humanError(r))
+                else -> cb(str(R.string.err_generic))
+            }
+        }
+    }
+
+    /** Press a bot inline callback button. Callback: error text or null. */
+    fun pressBotButton(chatId: Long, messageId: Long, data: ByteArray, cb: (String?) -> Unit) {
+        send(TdApi.GetCallbackQueryAnswer(chatId, messageId, TdApi.CallbackQueryPayloadData(data))) { r ->
+            when (r) {
+                is TdApi.CallbackQueryAnswer -> cb(r.text?.takeIf { it.isNotBlank() })
+                is TdApi.Error -> cb(humanError(r))
+                else -> cb(null)
+            }
+        }
+    }
+
+    fun str(resId: Int, vararg args: Any): String = appCtx.getString(resId, *args)
 
     /** Human-readable error, never a bare code. */
     fun humanError(e: TdApi.Error): String {

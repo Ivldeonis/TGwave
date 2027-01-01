@@ -25,7 +25,8 @@ import kotlin.math.sin
 enum class Icon {
     PLAY, PAUSE, NEXT, PREV, SHUFFLE, REPEAT, REPEAT_ONE, HEART, HEART_FILLED,
     PLUS, PIN, PIN_FILLED, QUEUE, CHEVRON_DOWN, CHEVRON_RIGHT, SEARCH,
-    LAYERS, LIST, CACHE, DOWNLOAD, WAVE, PALETTE, GLOBE, TRASH, CHECK, SETTINGS
+    LAYERS, LIST, CACHE, DOWNLOAD, WAVE, PALETTE, GLOBE, TRASH, CHECK, SETTINGS,
+    MOON, EXPAND, SEND, CHEVRON_UP, CHART
 }
 
 fun drawIcon(canvas: Canvas, icon: Icon, cx: Float, cy: Float, size: Float, color: Int) {
@@ -186,6 +187,33 @@ fun drawIcon(canvas: Canvas, icon: Icon, cx: Float, cy: Float, size: Float, colo
             canvas.drawCircle(15f, 12f, 2.4f, fill)
             canvas.drawCircle(7f, 17f, 2.4f, fill)
         }
+        Icon.MOON -> canvas.drawPath(path {
+            moveTo(20f, 14.5f)
+            cubicTo(16.5f, 17.5f, 10f, 18f, 6.8f, 14.8f)
+            cubicTo(3.8f, 11.8f, 4.2f, 6.2f, 7.5f, 3.5f)
+            cubicTo(5f, 7f, 5.6f, 11.4f, 8.6f, 14.2f)
+            cubicTo(11.8f, 17.2f, 16.8f, 17.4f, 20f, 14.5f)
+            close()
+        }, stroke)
+        Icon.EXPAND -> {
+            canvas.drawPath(path { moveTo(4f, 9f); lineTo(4f, 4f); lineTo(9f, 4f) }, stroke)
+            canvas.drawPath(path { moveTo(15f, 4f); lineTo(20f, 4f); lineTo(20f, 9f) }, stroke)
+            canvas.drawPath(path { moveTo(20f, 15f); lineTo(20f, 20f); lineTo(15f, 20f) }, stroke)
+            canvas.drawPath(path { moveTo(9f, 20f); lineTo(4f, 20f); lineTo(4f, 15f) }, stroke)
+        }
+        Icon.SEND -> {
+            canvas.drawPath(path {
+                moveTo(21f, 3f); lineTo(10.5f, 13.5f)
+                moveTo(21f, 3f); lineTo(14.5f, 21f); lineTo(10.5f, 13.5f); lineTo(3f, 9.5f); close()
+            }, stroke)
+        }
+        Icon.CHEVRON_UP -> canvas.drawPath(path { moveTo(5f, 15f); lineTo(12f, 8f); lineTo(19f, 15f) }, stroke)
+        Icon.CHART -> {
+            canvas.drawLine(5f, 20f, 5f, 13f, stroke)
+            canvas.drawLine(10f, 20f, 10f, 8f, stroke)
+            canvas.drawLine(15f, 20f, 15f, 11f, stroke)
+            canvas.drawLine(20f, 20f, 20f, 5f, stroke)
+        }
         Icon.WAVE -> {
             val hs = floatArrayOf(5f, 9f, 13f, 17f, 11f, 15f, 7f)
             hs.forEachIndexed { i, h ->
@@ -228,11 +256,18 @@ class IconBtn(
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (isPressed) {
+        if (isPressed || isFocused) {
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(46, Color.red(Th.accent), Color.green(Th.accent), Color.blue(Th.accent))
             }
-            canvas.drawCircle(width / 2f, height / 2f, minOf(width, height) / 2f - dp(context, 2), p)
+            val r = minOf(width, height) / 2f - dp(context, 2)
+            canvas.drawCircle(width / 2f, height / 2f, r, p)
+            val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = dp(context, 2).toFloat()
+                color = Th.accent
+            }
+            canvas.drawCircle(width / 2f, height / 2f, r - dp(context, 1), ring)
         }
         drawIcon(
             canvas, icon, width / 2f, height / 2f,
@@ -243,40 +278,71 @@ class IconBtn(
 
 fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
 
-/** Lazy album-cover loading: minithumbnail instantly, real thumbnail from TDLib, cached. */
+/**
+ * Lazy album-cover loading: minithumbnail instantly, real thumbnail from
+ * TDLib, cached in a byte-bounded LRU (16 MB). List rows decode small
+ * (256 px), the player cover decodes bigger (768 px) — a 3500-track room
+ * never holds 3500 bitmaps, only the visible rows ask for covers, and
+ * duplicate requests for one file share a single download/poll.
+ */
 object Covers {
-    private val cache = LinkedHashMap<Int, Bitmap>()
+    private const val MAX_BYTES = 16 * 1024 * 1024
+    private val cache = LinkedHashMap<Long, Bitmap>(64, 0.75f, true)
+    private var cacheBytes = 0
+    private val waiting = HashMap<Long, MutableList<(Bitmap) -> Unit>>()
     private val main = Handler(Looper.getMainLooper())
 
-    fun cached(fileId: Int): Bitmap? = synchronized(cache) { cache[fileId] }
+    private fun key(fileId: Int, maxDim: Int): Long =
+        fileId.toLong() * 4096 + (if (maxDim > 384) 1 else 0)
 
-    fun load(fileId: Int, cb: (Bitmap) -> Unit) {
+    fun cached(fileId: Int, maxDim: Int = 256): Bitmap? =
+        if (fileId == 0) null else synchronized(cache) { cache[key(fileId, maxDim)] }
+
+    fun load(fileId: Int, maxDim: Int = 256, cb: (Bitmap) -> Unit) {
         if (fileId == 0) return
-        cached(fileId)?.let { cb(it); return }
+        cached(fileId, maxDim)?.let { cb(it); return }
+        val k = key(fileId, maxDim)
+        synchronized(waiting) {
+            val list = waiting[k]
+            if (list != null) {
+                list.add(cb)
+                return
+            }
+            waiting[k] = mutableListOf(cb)
+        }
         if (Td.fileState(fileId) == null) Td.refreshFile(fileId) {}
         Td.download(fileId, 0, priority = 8)
         var tries = 0
         val poll = object : Runnable {
             override fun run() {
-                cached(fileId)?.let { cb(it); return }
                 val local = Td.fileState(fileId)?.local
                 val path = local?.path
                 if (!path.isNullOrEmpty() && File(path).exists() &&
                     (local.isDownloadingCompleted || File(path).length() > 0)
                 ) {
                     Thread {
-                        val bmp = decodeSampled(path, 640)
+                        val bmp = decodeSampled(path, maxDim)
+                        val callbacks = synchronized(waiting) { waiting.remove(k) } ?: emptyList()
                         if (bmp != null) {
                             synchronized(cache) {
-                                cache[fileId] = bmp
-                                while (cache.size > 40) cache.remove(cache.keys.first())
+                                cache[k]?.let { cacheBytes -= it.byteCount }
+                                cache[k] = bmp
+                                cacheBytes += bmp.byteCount
+                                val it = cache.entries.iterator()
+                                while (cacheBytes > MAX_BYTES && it.hasNext()) {
+                                    val e = it.next()
+                                    if (e.key == k) continue
+                                    cacheBytes -= e.value.byteCount
+                                    it.remove()
+                                }
                             }
-                            main.post { cb(bmp) }
+                            main.post { callbacks.forEach { c -> c(bmp) } }
                         }
                     }.start()
                     return
                 }
                 if (++tries < 60) main.postDelayed(this, 350)
+                else synchronized(waiting) { waiting.remove(k) }
             }
         }
         main.postDelayed(poll, 150)
@@ -323,28 +389,49 @@ private fun withAlpha(color: Int, alpha: Int): Int =
  */
 class CoverView(
     ctx: Context,
-    private val seed: String,
-    private val thumbFileId: Int = 0,
-    private val miniThumb: String = "",
-    private val cornerDp: Int = 24
+    seed: String,
+    thumbFileId: Int = 0,
+    miniThumb: String = "",
+    private val cornerDp: Int = 24,
+    private val big: Boolean = false
 ) : View(ctx) {
-    private var bitmap: Bitmap? = Covers.cached(thumbFileId) ?: Covers.decodeMini(miniThumb)
+    private var seed: String = seed
+    private var thumbFileId: Int = thumbFileId
+    private var bitmap: Bitmap? = null
     private var alive = true
+    private var generation = 0
 
     init {
-        if (thumbFileId != 0 && Covers.cached(thumbFileId) == null) {
-            Covers.load(thumbFileId) { bmp ->
-                if (alive) {
+        bind(seed, thumbFileId, miniThumb)
+    }
+
+    /** Rebind to another track (recycled list row). Stale loads are dropped. */
+    fun bind(newSeed: String, newThumbFileId: Int, newMiniThumb: String) {
+        seed = newSeed
+        thumbFileId = newThumbFileId
+        val gen = ++generation
+        val maxDim = if (big) 768 else 256
+        bitmap = Covers.cached(newThumbFileId, maxDim) ?: Covers.decodeMini(newMiniThumb)
+        if (newThumbFileId != 0 && Covers.cached(newThumbFileId, maxDim) == null) {
+            Covers.load(newThumbFileId, maxDim) { bmp ->
+                if (alive && generation == gen) {
                     bitmap = bmp
                     invalidate()
                 }
             }
         }
+        invalidate()
     }
 
     override fun onDetachedFromWindow() {
         alive = false
+        generation++
         super.onDetachedFromWindow()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        alive = true
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -691,7 +778,7 @@ class AnimatedBackgroundView(ctx: Context) : View(ctx) {
         val theme = Themes.current
         val type = theme.particleType
         if (type == "none" || theme.particleCount <= 0) return
-        if (!live && !reducedMode) return
+        if (!live && !(reducedMode && playerMode)) return
         val total = if (live) theme.particleCount
             else minOf(18, theme.particleCount / 4)
         val speed = theme.particleSpeed.coerceIn(0.1f, 1f)
@@ -805,6 +892,9 @@ class AnimatedBackgroundView(ctx: Context) : View(ctx) {
  * Animates only while attached and visible (~30 fps).
  */
 class ReactiveWaveView(ctx: Context) : View(ctx) {
+    /** bars | line | ring (off is handled by not showing the view). */
+    var mode: String = "bars"
+        set(value) { field = value; invalidate() }
     var waveEnabled: Boolean = true
         set(value) {
             field = value
@@ -835,33 +925,86 @@ class ReactiveWaveView(ctx: Context) : View(ctx) {
         smoothed += (target - smoothed) * if (target > smoothed) 0.55f else 0.16f
         val t = nowMs / 1000f
         val bars = barLevels.size
-        val margin = w * 0.04f
-        val slot = (w - margin * 2) / bars
-        val barW = slot * 0.52f
-        val midY = h / 2f
+        val t2 = t
+        fun levelAt(i: Int): Float {
+            val env = sin(i.toFloat() / bars * 3.14159f).toFloat()
+            val dance = 0.45f + 0.55f * abs(sin(t2 * 3.1f + i * 0.62f)).toFloat() *
+                (0.6f + 0.4f * abs(sin(t2 * 5.3f + i * 1.31f)).toFloat())
+            val level = if (playing && waveEnabled) {
+                (0.10f + 0.90f * smoothed * env * dance).coerceIn(0.05f, 1f)
+            } else {
+                0.14f + 0.20f * env
+            }
+            barLevels[i] += (level - barLevels[i]) * 0.45f
+            return barLevels[i]
+        }
+        val levels = FloatArray(bars) { levelAt(it) }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
                 0f, 0f, 0f, h, Th.waveform, Th.accent, Shader.TileMode.CLAMP
             )
             strokeCap = Paint.Cap.ROUND
+            alpha = if (playing && waveEnabled) 240 else 130
         }
-        for (i in 0 until bars) {
-            val env = sin(i.toFloat() / bars * 3.14159f).toFloat()
-            val dance = 0.45f + 0.55f * abs(sin(t * 3.1f + i * 0.62f)).toFloat() *
-                (0.6f + 0.4f * abs(sin(t * 5.3f + i * 1.31f)).toFloat())
-            val level = if (playing && waveEnabled) {
-                (0.10f + 0.90f * smoothed * env * dance).coerceIn(0.05f, 1f)
-            } else {
-                // Settled wave: soft envelope, low alpha — a resting state.
-                0.14f + 0.20f * env
+        when (mode) {
+            "line" -> {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(context, 3).toFloat()
+                val path = Path()
+                val margin = w * 0.04f
+                for (i in 0 until bars) {
+                    val x = margin + (w - margin * 2) * i / (bars - 1)
+                    val y = h / 2f - (levels[i] - 0.18f) * h * 0.85f
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                canvas.drawPath(path, paint)
+                // Mirror line underneath, softer.
+                paint.alpha = (paint.alpha * 0.35f).toInt()
+                val mirror = Path()
+                for (i in 0 until bars) {
+                    val x = margin + (w - margin * 2) * i / (bars - 1)
+                    val y = h / 2f + (levels[i] - 0.18f) * h * 0.85f
+                    if (i == 0) mirror.moveTo(x, y) else mirror.lineTo(x, y)
+                }
+                canvas.drawPath(mirror, paint)
             }
-            // Per-bar smoothing: neighbours lag, wave travels.
-            barLevels[i] += (level - barLevels[i]) * 0.45f
-            val bh = (h * barLevels[i]).coerceAtLeast(dp(context, 3).toFloat())
-            val x = margin + i * slot + slot / 2
-            paint.alpha = if (playing && waveEnabled) 240 else 130
-            paint.strokeWidth = barW
-            canvas.drawLine(x, midY - bh / 2, x, midY + bh / 2, paint)
+            "ring" -> {
+                paint.style = Paint.Style.STROKE
+                val cx = w / 2f
+                val cy = h / 2f
+                val baseR = minOf(w, h) * 0.30f
+                paint.strokeWidth = dp(context, 3).toFloat()
+                val ringPaint = Paint(paint).apply { alpha = (paint.alpha * 0.4f).toInt() }
+                canvas.drawCircle(cx, cy, baseR, ringPaint)
+                val spokes = 48
+                for (i in 0 until spokes) {
+                    val lvl = levels[(i * bars / spokes).coerceIn(0, bars - 1)]
+                    val angle = (i.toFloat() / spokes) * 6.28318f - 1.5708f
+                    val len = minOf(w, h) * 0.20f * lvl
+                    val x1 = cx + kotlin.math.cos(angle) * baseR
+                    val y1 = cy + kotlin.math.sin(angle) * baseR
+                    val x2 = cx + kotlin.math.cos(angle) * (baseR + len)
+                    val y2 = cy + kotlin.math.sin(angle) * (baseR + len)
+                    canvas.drawLine(x1, y1, x2, y2, paint)
+                }
+                val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Th.accent
+                    alpha = if (playing && waveEnabled) 220 else 120
+                }
+                canvas.drawCircle(cx, cy, baseR * (0.16f + 0.30f * smoothed), core)
+            }
+            else -> { // bars
+                val margin = w * 0.04f
+                val slot = (w - margin * 2) / bars
+                val barW = slot * 0.52f
+                val midY = h / 2f
+                paint.strokeWidth = barW
+                for (i in 0 until bars) {
+                    val bh = (h * levels[i]).coerceAtLeast(dp(context, 3).toFloat())
+                    val x = margin + i * slot + slot / 2
+                    canvas.drawLine(x, midY - bh / 2, x, midY + bh / 2, paint)
+                }
+            }
         }
         if (waveEnabled && isShown) postInvalidateDelayed(33)
     }

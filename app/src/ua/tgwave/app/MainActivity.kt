@@ -37,6 +37,9 @@ import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.AbsListView
+import android.view.WindowManager
+import android.net.Uri
 import org.drinkless.tdlib.TdApi
 import java.util.Locale
 
@@ -67,7 +70,7 @@ object Th {
 
 class MainActivity : Activity() {
 
-    private enum class Screen { LANGUAGE, AUTH, SOURCES, ROOMS, TRACKS, PLAYLISTS, PLAYLIST_TRACKS, CACHE, SETTINGS, ADD_SOURCES, PLAYER }
+    private enum class Screen { LANGUAGE, AUTH, SOURCES, ROOMS, TRACKS, PLAYLISTS, PLAYLIST_TRACKS, CACHE, SETTINGS, ADD_SOURCES, PLAYER, EFFECTS }
 
     private var screen = Screen.AUTH
     private var tab = Screen.SOURCES
@@ -94,6 +97,32 @@ class MainActivity : Activity() {
     private var pinnedSection: LinearLayout? = null
     private var continueSection: LinearLayout? = null
     private var sourcesStatus: TextView? = null
+    // v0.6 track list state (virtualized; see TrackAdapter)
+    private var trackAdapter: TrackAdapter? = null
+    private var tracksListView: ListView? = null
+    private var tracksStatus: TextView? = null
+    private var positionLabel: TextView? = null
+    private val knownMessageIds = mutableSetOf<Long>()
+    private var tracksPages = 0
+    private var cacheLoadedFor: String? = null
+    private var loadAllActive = false
+    private var homeAdapter: SourceAdapter? = null
+    private var lastPinnedCheckAt = 0L
+    private var playlistCategory: String? = null // favorites | most | recent
+    private var effectsControlsVisible = true
+    private var sleepChip: TextView? = null
+    // scan state
+    private var scanning = false
+    private var scanCancelled = false
+    private var scanStatus: TextView? = null
+    private var scanCancelBtn: View? = null
+    // bot state
+    private data class BotMsg(
+        val messageId: Long, val text: String, val outgoing: Boolean,
+        val buttons: List<List<Pair<String, TdApi.InlineKeyboardButtonType>>> = emptyList()
+    )
+    private val botMessages = mutableListOf<BotMsg>()
+    private var botRepliesBox: LinearLayout? = null
     private var roomsGroup: Source? = null
     private var roomsList: List<Source> = emptyList()
     private var roomsLoading = false
@@ -176,6 +205,7 @@ class MainActivity : Activity() {
                     if (act.screen == Screen.AUTH) act.showTab(Screen.SOURCES)
                     // Restore mini-player if a queue was saved.
                     if (Store.loadQueue() != null) Playback.ensureService(act)
+                    act.checkPinnedNew(force = true)
                 } else if (act.screen != Screen.AUTH && act.screen != Screen.LANGUAGE && !Td.ready) {
                     act.screen = Screen.AUTH
                     act.render()
@@ -194,13 +224,24 @@ class MainActivity : Activity() {
             val act = currentActivity ?: return@add
             act.runOnUiThread {
                 act.renderMiniPlayer()
-                if (act.screen == Screen.PLAYER) act.renderContent()
+                if (act.screen == Screen.PLAYER || act.screen == Screen.EFFECTS) act.renderContent()
                 if (act.screen == Screen.SOURCES) act.refreshContinue()
+                if (act.screen == Screen.TRACKS || act.screen == Screen.PLAYLIST_TRACKS) {
+                    act.trackAdapter?.notifyDataSetChanged()
+                }
+                Playback.noticeMessage?.let {
+                    act.toast(it)
+                    Playback.noticeMessage = null
+                }
                 Playback.errorMessage?.let {
-                    act.toast(act.getString(R.string.err_playback, it))
+                    act.toast(it)
                     Playback.errorMessage = null
                 }
             }
+        }
+        Td.messageListeners.add { msg ->
+            val act = currentActivity ?: return@add
+            act.runOnUiThread { act.onTelegramMessage(msg) }
         }
     }
 
@@ -236,6 +277,43 @@ class MainActivity : Activity() {
         return pm?.isPowerSaveMode != true
     }
 
+    override fun onPause() {
+        // No theme animation while the app is in the background.
+        if (::bgView.isInitialized) bgView.animating = false
+        Playback.persist()
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::bgView.isInitialized) updateBackgroundMode()
+    }
+
+    /** Animation runs only on the full player / effects screen. */
+    private fun updateBackgroundMode() {
+        val playerScreen = screen == Screen.PLAYER || screen == Screen.EFFECTS
+        bgView.playerMode = playerScreen
+        bgView.reducedMode = Store.themeAnimation == "reduced"
+        bgView.animating = playerScreen && ambientAllowed()
+        if (screen == Screen.EFFECTS) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when (screen) {
+            Screen.EFFECTS -> { screen = Screen.PLAYER; render() }
+            Screen.PLAYER -> showTab(tab)
+            Screen.TRACKS, Screen.ROOMS -> showTab(Screen.SOURCES)
+            Screen.ADD_SOURCES -> showTab(Screen.SETTINGS)
+            Screen.PLAYLIST_TRACKS -> showTab(Screen.PLAYLISTS)
+            else -> super.onBackPressed()
+        }
+    }
+
     override fun onDestroy() {
         ticker?.let { handler.removeCallbacks(it) }
         if (currentActivity === this) currentActivity = null
@@ -247,9 +325,8 @@ class MainActivity : Activity() {
         ticker = object : Runnable {
             override fun run() {
                 if (screen == Screen.PLAYER) updatePlayerProgress()
-                bgView.playerMode = screen == Screen.PLAYER
-                bgView.reducedMode = Store.themeAnimation == "reduced"
-                bgView.animating = screen == Screen.PLAYER && ambientAllowed()
+                updateBackgroundMode()
+                sleepChip?.text = sleepLabel()
                 renderMiniPlayer()
                 handler.postDelayed(this, 1000)
             }
@@ -262,11 +339,31 @@ class MainActivity : Activity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
 
-    private fun rounded(color: Int, radius: Int, stroke: Int? = null): GradientDrawable =
+    /** Blend two colours; used to derive a readable outline in every theme. */
+    private fun blend(a: Int, b: Int, frac: Float): Int {
+        fun ch(shift: Int): Int {
+            val ca = (a shr shift) and 0xFF
+            val cb = (b shr shift) and 0xFF
+            return (ca + (cb - ca) * frac).toInt().coerceIn(0, 255)
+        }
+        return Color.rgb(ch(16), ch(8), ch(0))
+    }
+
+    /** Outline that stays visible on light themes too (not colour-only). */
+    private fun strongOutline(): Int = blend(Th.outline, Th.textPrimary, 0.45f)
+
+    private fun rounded(
+        color: Int, radius: Int, stroke: Int? = null, strokeWidthDp: Int = 1
+    ): GradientDrawable =
         GradientDrawable().apply {
             setColor(color)
             cornerRadius = dp(radius).toFloat()
-            if (stroke != null) setStroke(dp(1), stroke)
+            if (stroke != null) {
+                setStroke(
+                    dp(strokeWidthDp),
+                    if (stroke == Th.outline) strongOutline() else stroke
+                )
+            }
         }
 
     /** Unified type scale (v0.4): normal grotesque, no condensed look,
@@ -300,7 +397,12 @@ class MainActivity : Activity() {
             textSize = 13f
             maxLines = 1
             setTextColor(if (selected) Th.onAccent else Th.textPrimary)
-            background = rounded(if (selected) Th.accent else Th.surface, 999, Th.outline)
+            typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            background = if (selected) {
+                rounded(Th.accent, 999, blend(Th.accent, Th.textPrimary, 0.35f), 2)
+            } else {
+                rounded(Th.surface, 999, Th.outline)
+            }
             minHeight = dp(36)
             minimumHeight = dp(36)
             setPadding(dp(13), dp(4), dp(13), dp(4))
@@ -314,7 +416,7 @@ class MainActivity : Activity() {
             textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Th.onAccent)
-            background = rounded(Th.accent, 999)
+            background = rounded(Th.accent, 999, blend(Th.accent, Th.textPrimary, 0.35f), 2)
             minHeight = dp(52)
             setOnClickListener { onClick() }
         }
@@ -326,7 +428,13 @@ class MainActivity : Activity() {
         typeface = Typeface.DEFAULT
         textSize = 15f
         inputType = type
-        background = rounded(Th.surface, 999, Th.outline)
+        background = android.graphics.drawable.StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_focused),
+                rounded(Th.surface, 999, Th.accent, 2)
+            )
+            addState(intArrayOf(), rounded(Th.surface, 999, Th.outline))
+        }
         setPadding(dp(18), dp(10), dp(18), dp(10))
     }
 
@@ -349,9 +457,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        bgView.playerMode = screen == Screen.PLAYER
-                bgView.reducedMode = Store.themeAnimation == "reduced"
-                bgView.animating = screen == Screen.PLAYER && ambientAllowed()
+        updateBackgroundMode()
         renderContent()
         renderMiniPlayer()
         renderTabs()
@@ -363,7 +469,7 @@ class MainActivity : Activity() {
         tabBar.background = rounded(Th.bgElevated, 999, Th.outline)
         tabBar.setPadding(dp(6), dp(6), dp(6), dp(6))
         tabBar.elevation = dp(8).toFloat()
-        val inApp = Td.ready && screen != Screen.AUTH && screen != Screen.PLAYER && screen != Screen.LANGUAGE
+        val inApp = Td.ready && screen != Screen.AUTH && screen != Screen.PLAYER && screen != Screen.EFFECTS && screen != Screen.LANGUAGE
         tabBar.visibility = if (inApp) View.VISIBLE else View.GONE
         if (!inApp) return
         val items = listOf(
@@ -377,7 +483,7 @@ class MainActivity : Activity() {
             val item = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                background = if (selected) rounded(Th.accentSoft, 999, Th.accent)
+                background = if (selected) rounded(Th.accentSoft, 999, Th.accent, 2)
                 else rounded(Color.TRANSPARENT, 999)
                 isClickable = true
                 setOnClickListener { showTab(s) }
@@ -406,7 +512,7 @@ class MainActivity : Activity() {
     private fun renderMiniPlayer() {
         miniPlayer.removeAllViews()
         val t = Playback.current
-        val show = t != null && Td.ready && screen != Screen.PLAYER && screen != Screen.AUTH && screen != Screen.LANGUAGE
+        val show = t != null && Td.ready && screen != Screen.PLAYER && screen != Screen.EFFECTS && screen != Screen.AUTH && screen != Screen.LANGUAGE
         miniPlayer.visibility = if (show) View.VISIBLE else View.GONE
         if (!show || t == null) return
         miniPlayer.orientation = LinearLayout.HORIZONTAL
@@ -429,8 +535,16 @@ class MainActivity : Activity() {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         titles.addView(text(
-            if (Playback.isBuffering) getString(R.string.buffering)
-            else listOf(t.performer, t.sourceTitle).filter { it.isNotBlank() }.joinToString(" · "),
+            when {
+                Playback.sleepEndsAtMs > 0 -> getString(
+                    R.string.sleep_remaining, formatMs(Playback.sleepRemainingMs)
+                )
+                Playback.sleepAtTrackEnd -> getString(R.string.sleep_timer) + ": " +
+                    getString(R.string.sleep_end_track)
+                Playback.isBuffering -> getString(R.string.buffering)
+                else -> listOf(t.performer, t.sourceTitle)
+                    .filter { it.isNotBlank() }.joinToString(" · ")
+            },
             12f, Th.textSecondary
         ).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
         miniPlayer.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
@@ -525,6 +639,7 @@ class MainActivity : Activity() {
             Screen.CACHE -> cacheView()
             Screen.SETTINGS -> settingsView()
             Screen.PLAYER -> playerView()
+            Screen.EFFECTS -> effectsView()
         }
         content.addView(view, FrameLayout.LayoutParams(-1, -1))
         renderMiniPlayer()
@@ -1003,8 +1118,11 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(-1, -2))
             col.addView(empty)
         } else {
+            val adapter = SourceAdapter(pinned)
+            homeAdapter = adapter
+            handler.post { checkPinnedNew() }
             val list = ListView(this).apply {
-                adapter = SourceAdapter(pinned)
+                this.adapter = adapter
                 divider = null
                 dividerHeight = dp(8)
                 setBackgroundColor(Color.TRANSPARENT)
@@ -1045,7 +1163,7 @@ class MainActivity : Activity() {
                 if (q != sourceQuery) {
                     sourceQuery = q
                     handler.postDelayed({
-                        if (screen == Screen.SOURCES && sourceQuery == q) {
+                        if (screen == Screen.ADD_SOURCES && sourceQuery == q) {
                             refreshSources()
                             if (q.length >= 2) Td.searchChats(q)
                         }
@@ -1183,6 +1301,12 @@ class MainActivity : Activity() {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         row.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        val badge = text("", 11f, Th.onAccent, true).apply {
+            background = rounded(Th.accent, 999, blend(Th.accent, Th.textPrimary, 0.35f), 1)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            visibility = View.GONE
+        }
+        row.addView(badge)
         val pinBtn = IconBtn(this, Icon.PIN, Th.textSecondary, getString(R.string.pin_source), 22) {}
         row.addView(pinBtn)
         row.addView(object : View(this) {
@@ -1194,7 +1318,8 @@ class MainActivity : Activity() {
         row.tag = arrayOf(
             titles.getChildAt(0) as TextView,
             titles.getChildAt(1) as TextView,
-            pinBtn
+            pinBtn,
+            badge
         )
         bindSourceRow(row, source)
         return row
@@ -1206,6 +1331,10 @@ class MainActivity : Activity() {
         val parts = row.tag as Array<Any>
         (parts[0] as TextView).text = source.title
         (parts[1] as TextView).text = source.subtitle
+        val badge = parts[3] as TextView
+        val newCount = Store.newBadge(source)
+        badge.visibility = if (newCount > 0) View.VISIBLE else View.GONE
+        if (newCount > 0) badge.text = getString(R.string.new_tracks_badge, newCount)
         // Avatar initials depend on the title: swap in a fresh one on recycle.
         row.removeViewAt(0)
         row.addView(AvatarView(this, source.title, 50), 0,
@@ -1230,6 +1359,90 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * "+N new" badges for pinned sources: one lightweight count query per
+     * pinned source (SearchChatMessages limit 1), throttled, no heavy scan
+     * and no notifications. Baseline is the total when last opened.
+     */
+    fun checkPinnedNew(force: Boolean = false) {
+        if (!Td.ready || Store.pinned.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPinnedCheckAt < 3 * 60_000) return
+        lastPinnedCheckAt = now
+        val queue = Store.pinned.toList()
+        fun next(i: Int) {
+            if (i >= queue.size) return
+            val pin = queue[i]
+            val topic = if (pin.topicId != 0) TdApi.MessageTopicForum(pin.topicId) else null
+            Td.send(
+                TdApi.SearchChatMessages(
+                    pin.chatId, topic, "", null, 0, 0, 1, TdApi.SearchMessagesFilterAudio()
+                )
+            ) { r ->
+                if (r is TdApi.FoundChatMessages) {
+                    val mark = Store.sourceMarks[pin.key]
+                    val badge = Logic.badgeNew(
+                        r.totalCount, mark?.totalAtOpen ?: -1,
+                        mark != null && mark.totalAtOpen >= 0
+                    )
+                    val updated = (mark ?: SourceMark()).copy(
+                        newCount = badge, lastCheckedAt = System.currentTimeMillis()
+                    )
+                    if (updated != mark) {
+                        Store.sourceMarks[pin.key] = updated
+                        Store.save()
+                        if (screen == Screen.SOURCES) homeAdapter?.notifyDataSetChanged()
+                    }
+                    Logg.log("Pinned check ${pin.title}: total ${r.totalCount}, new $badge")
+                }
+                next(i + 1)
+            }
+        }
+        next(0)
+    }
+
+    /** Live Telegram messages: bot replies/new audio, pinned badge bumps. */
+    fun onTelegramMessage(msg: TdApi.Message) {
+        val source = currentSource
+        val isAudio = msg.content is TdApi.MessageAudio
+        if (screen == Screen.TRACKS && source != null && msg.chatId == source.chatId) {
+            if (isAudio && !msg.isOutgoing) {
+                Track.fromMessage(msg, source)?.let { t ->
+                    if (knownMessageIds.add(t.messageId)) {
+                        tracks.add(0, t)
+                        tracksTotal += 1
+                        Store.registerKnown(listOf(t))
+                        if (trackQuery.isEmpty()) TrackCache.save(source, tracks, tracksTotal)
+                        trackAdapter?.notifyDataSetChanged()
+                        updateTracksStatus()
+                        Logg.log("New track arrived in ${source.title}: ${t.title}")
+                    }
+                }
+            }
+            if (source.kind == SourceKind.BOT) {
+                botMsgFrom(msg)?.let { bm ->
+                    botMessages.removeAll { it.messageId == bm.messageId }
+                    botMessages.add(bm)
+                    while (botMessages.size > 30) botMessages.removeAt(0)
+                    renderBotReplies()
+                }
+            }
+            return
+        }
+        if (isAudio && !msg.isOutgoing) {
+            // Bump the badge of a pinned source we are not looking at.
+            val pin = Store.pinned.firstOrNull { it.chatId == msg.chatId && it.topicId == 0 }
+            if (pin != null) {
+                val mark = Store.sourceMarks[pin.key]
+                if (mark != null && mark.totalAtOpen >= 0) {
+                    Store.sourceMarks[pin.key] = mark.copy(newCount = mark.newCount + 1)
+                    Store.save()
+                    if (screen == Screen.SOURCES) homeAdapter?.notifyDataSetChanged()
+                }
+            }
+        }
+    }
+
     private fun openSource(source: Source) {
         if (source.isForum) {
             roomsGroup = source
@@ -1247,113 +1460,262 @@ class MainActivity : Activity() {
         }
         currentSource = source
         tracks.clear()
+        knownMessageIds.clear()
         tracksFromId = 0
         tracksTotal = 0
+        tracksPages = 0
         trackQuery = ""
+        cacheLoadedFor = null
+        loadAllActive = false
+        scanning = false
+        botMessages.clear()
+        // Opening clears the badge; the baseline total is set on first page.
+        Store.markOpened(source, -1)
         screen = Screen.TRACKS
         render()
-        loadTracks()
+        // Instant list from the local metadata cache, then refresh page 1.
+        TrackCache.load(source) { cached ->
+            if (currentSource?.key != source.key || screen != Screen.TRACKS) return@load
+            if (cached != null && cached.tracks.isNotEmpty() && trackQuery.isEmpty()) {
+                val fresh = cached.tracks.filter { knownMessageIds.add(it.messageId) }
+                // Cache is older-or-equal: it goes after anything page 1
+                // already delivered, deduped by message id.
+                tracks.addAll(fresh)
+                if (tracksTotal == 0) tracksTotal = cached.total
+                cacheLoadedFor = source.key
+                trackAdapter?.notifyDataSetChanged()
+                updateTracksStatus(fromCache = true)
+                Logg.log(
+                    "Tracks ${source.title}: ${cached.tracks.size} from cache, " +
+                        "total ${cached.total}"
+                )
+            }
+        }
+        loadTracks(firstPage = true)
+        if (source.kind == SourceKind.BOT) loadBotHistory(source)
     }
 
-    // ---------- tracks ----------
-    private fun loadTracks() {
+    // ---------- tracks (virtualized, v0.6) ----------
+    /**
+     * One page of tracks. Pages append/prepend into the adapter list and
+     * only notifyDataSetChanged() runs — the screen is never rebuilt, so a
+     * ~3500-track room scrolls with a screenful of recycled rows instead
+     * of 3500 live views (the v0.5 freeze/eject root cause).
+     */
+    private fun loadTracks(firstPage: Boolean = false) {
         val source = currentSource ?: return
         if (tracksLoading) return
+        if (!firstPage && tracksFromId == 0L && tracksPages > 0) return
         tracksLoading = true
+        updateTracksStatus()
         val topic = if (source.topicId != 0) TdApi.MessageTopicForum(source.topicId) else null
         Td.send(
             TdApi.SearchChatMessages(
                 source.chatId, topic, trackQuery, null,
-                tracksFromId, 0, 50, TdApi.SearchMessagesFilterAudio()
+                if (firstPage) 0 else tracksFromId, 0, 50, TdApi.SearchMessagesFilterAudio()
             )
         ) { r ->
             tracksLoading = false
+            if (currentSource?.key != source.key) return@send
             when (r) {
                 is TdApi.FoundChatMessages -> {
                     tracksTotal = r.totalCount
                     tracksFromId = r.nextFromMessageId
-                    val newTracks = r.messages.mapNotNull { m ->
+                    tracksPages++
+                    val page = r.messages.mapNotNull { m ->
                         Track.fromMessage(m, source)?.also { t ->
                             val content = m.content as TdApi.MessageAudio
                             synchronized(Td.files) { Td.files[t.fileId] = content.audio.audio }
                         }
                     }
-                    val known = tracks.map { it.messageId }.toSet()
-                    tracks.addAll(newTracks.filter { it.messageId !in known })
-                    Store.registerKnown(newTracks)
-                    Logg.log("Tracks ${source.title}: +${newTracks.size}, total ${tracks.size}/$tracksTotal")
+                    val fresh = page.filter { knownMessageIds.add(it.messageId) }
+                    if (firstPage && cacheLoadedFor == source.key) {
+                        // Newest tracks that appeared since the cache was
+                        // written belong at the head, in page order.
+                        tracks.addAll(0, fresh)
+                        if (tracks.size >= tracksTotal) tracksFromId = 0
+                    } else {
+                        tracks.addAll(fresh)
+                    }
+                    Store.registerKnown(page)
+                    if (trackQuery.isEmpty()) {
+                        if (firstPage) Store.markOpened(source, tracksTotal)
+                        if (tracksPages % 5 == 0 || tracksFromId == 0L || firstPage) {
+                            TrackCache.save(source, tracks, tracksTotal)
+                        }
+                    }
+                    Logg.log(
+                        "Tracks ${source.title}: page $tracksPages +${fresh.size} new, " +
+                            "loaded ${tracks.size}/$tracksTotal"
+                    )
                 }
-                is TdApi.Error -> toast(getString(R.string.err_load_tracks, Td.humanError(r)))
+                is TdApi.Error -> {
+                    loadAllActive = false
+                    toast(getString(R.string.err_load_tracks, Td.humanError(r)))
+                }
             }
-            if (screen == Screen.TRACKS) renderContent()
+            if (screen == Screen.TRACKS) {
+                trackAdapter?.notifyDataSetChanged()
+                updateTracksStatus()
+                updatePositionLabel()
+            }
+            if (loadAllActive) {
+                if (tracksFromId != 0L) {
+                    loadTracks()
+                } else {
+                    loadAllActive = false
+                    tracksListView?.setSelection(maxOf(0, tracks.size - 1))
+                    updatePositionLabel()
+                }
+            }
         }
     }
 
-    private fun trackRow(track: Track, onPlay: () -> Unit, onLongPress: (() -> Unit)? = null): View {
-        val isCurrent = Playback.current?.uniqueId == track.uniqueId && track.uniqueId.isNotEmpty()
+    private fun updateTracksStatus(fromCache: Boolean = false) {
+        val status = tracksStatus ?: return
+        status.text = when {
+            loadAllActive -> getString(R.string.loading_pages, tracks.size, tracksTotal)
+            tracksLoading && tracks.isEmpty() -> getString(R.string.loading)
+            fromCache -> getString(R.string.from_cache) + " " +
+                getString(R.string.tracks_loaded_of, tracks.size, tracksTotal)
+            tracks.isEmpty() -> getString(R.string.no_tracks)
+            tracksTotal > 0 -> getString(R.string.tracks_loaded_of, tracks.size, tracksTotal)
+            else -> ""
+        }
+        status.visibility = if (status.text.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun updatePositionLabel() {
+        val label = positionLabel ?: return
+        val list = tracksListView
+        val total = if (tracksTotal > 0) tracksTotal else tracks.size
+        val pos = if (list != null && tracks.isNotEmpty()) {
+            (list.firstVisiblePosition + 1).coerceIn(1, maxOf(1, tracks.size))
+        } else 0
+        label.text = Logic.positionLabel(pos, total)
+        label.visibility = if (tracks.size > 30) View.VISIBLE else View.GONE
+    }
+
+    /** Recycled track rows: ~a screenful of views for any list length. */
+    private inner class TrackAdapter(
+        var items: List<Track>,
+        var playsByKey: Map<String, Int> = emptyMap(),
+        var onLongPress: ((Track) -> Unit)? = null
+    ) : BaseAdapter() {
+        override fun getCount(): Int = items.size
+        override fun getItem(position: Int): Track = items[position]
+        override fun getItemId(position: Int): Long = items[position].messageId
+        override fun hasStableIds(): Boolean = true
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+            val row = convertView as? LinearLayout ?: trackRowView()
+            bindTrackRow(row, items[position], position, this)
+            return row
+        }
+    }
+
+    private fun trackRowView(): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(
-                if (isCurrent) Th.accentSoft else Th.surface, 18,
-                if (isCurrent) Th.accent else Th.outline
-            )
+            background = rounded(Th.surface, 18, Th.outline)
             setPadding(dp(10), dp(9), dp(2), dp(9))
             isClickable = true
-            setOnClickListener { onPlay() }
-            if (onLongPress != null) setOnLongClickListener { onLongPress(); true }
         }
-        if (isCurrent) {
-            row.addView(View(this).apply {
-                background = rounded(Th.accent, 999)
-            }, LinearLayout.LayoutParams(dp(4), dp(54)).apply { rightMargin = dp(8) })
+        val accentBar = View(this).apply {
+            background = rounded(Th.accent, 999, blend(Th.accent, Th.textPrimary, 0.35f))
+            visibility = View.GONE
         }
-        row.addView(
-            CoverView(this, track.title + track.performer, track.thumbFileId, track.miniThumb, 14),
-            LinearLayout.LayoutParams(dp(54), dp(54))
-        )
+        row.addView(accentBar, LinearLayout.LayoutParams(dp(4), dp(54)).apply {
+            rightMargin = dp(8)
+        })
+        val cover = CoverView(this, "", 0, "", 14)
+        row.addView(cover, LinearLayout.LayoutParams(dp(54), dp(54)))
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), 0, dp(4), 0)
         }
-        titles.addView(text(
-            track.title, 15f, if (isCurrent) Th.accent else Th.textPrimary, true
-        ).apply {
+        val title = text("", 15f, Th.textPrimary, true).apply {
             maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
-        })
+        }
+        val subtitle = text("", 12f, Th.textSecondary).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        val chip = text("", 10f, Th.textSecondary, true).apply {
+            background = rounded(Th.bgElevated, 999, Th.outline)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
+        }
+        titles.addView(title)
+        titles.addView(subtitle)
+        titles.addView(chip)
+        row.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        val favBtn = IconBtn(this, Icon.HEART, Th.textSecondary, getString(R.string.favorites), 22) {}
+        val plusBtn = IconBtn(this, Icon.PLUS, Th.textSecondary, getString(R.string.add_to_playlist), 22) {}
+        row.addView(favBtn)
+        row.addView(plusBtn)
+        row.tag = arrayOf(accentBar, cover, title, subtitle, chip, favBtn, plusBtn)
+        return row
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun bindTrackRow(row: LinearLayout, track: Track, index: Int, adapter: TrackAdapter) {
+        val parts = row.tag as Array<Any>
+        val isCurrent = Playback.current?.key == track.key
+        val unavailable = Playback.isUnavailable(track) || track.unavailable
+        row.background = rounded(
+            if (isCurrent) Th.accentSoft else Th.surface, 18,
+            if (isCurrent) Th.accent else Th.outline,
+            if (isCurrent) 2 else 1
+        )
+        (parts[0] as View).visibility = if (isCurrent) View.VISIBLE else View.GONE
+        (parts[1] as CoverView).bind(track.title + track.performer, track.thumbFileId, track.miniThumb)
+        (parts[2] as TextView).apply {
+            text = track.title
+            setTextColor(when {
+                unavailable -> Th.textDisabled
+                isCurrent -> Th.accent
+                else -> Th.textPrimary
+            })
+        }
         val performer = track.performer.ifBlank { getString(R.string.unknown_artist) }
-        titles.addView(text(
-            "$performer · ${formatDuration(track.durationSec)}", 12f, Th.textSecondary
-        ).apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END })
+        val plays = adapter.playsByKey[track.key]
+        (parts[3] as TextView).text = "$performer · ${formatDuration(track.durationSec)}" +
+            if (plays != null) " · " + getString(R.string.plays_count, plays) else ""
         val file = Td.fileState(track.fileId)
         val (stateLabel, stateColor) = when {
+            unavailable -> getString(R.string.unavailable_label) to Th.error
             file?.local?.isDownloadingCompleted == true ->
                 getString(R.string.downloaded) to Th.success
             (file?.local?.downloadedPrefixSize ?: 0) > 0 ->
                 getString(R.string.partial) to Th.accent
             else -> getString(R.string.online_only) to Th.textSecondary
         }
-        titles.addView(text(stateLabel, 10f, stateColor, true).apply {
-            background = rounded(Th.bgElevated, 999, Th.outline)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-            layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4) }
-        })
-        row.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
+        (parts[4] as TextView).apply {
+            text = stateLabel
+            setTextColor(stateColor)
+        }
         val fav = Store.isFavorite(track)
-        row.addView(iconButton(
-            if (fav) Icon.HEART_FILLED else Icon.HEART,
-            if (fav) Th.accent else Th.textSecondary,
-            R.string.favorites, 22
-        ) {
+        val favBtn = parts[5] as IconBtn
+        favBtn.icon = if (fav) Icon.HEART_FILLED else Icon.HEART
+        favBtn.iconColor = if (fav) Th.accent else Th.textSecondary
+        favBtn.setOnClickListener {
             val nowFav = Store.toggleFavorite(track)
             onFavoriteToggled(track, nowFav)
-            renderContent()
+            adapter.notifyDataSetChanged()
             renderMiniPlayer()
-        })
-        row.addView(iconButton(Icon.PLUS, Th.textSecondary, R.string.add_to_playlist, 22) {
-            addToPlaylistDialog(track)
-        })
-        return row
+        }
+        favBtn.invalidate()
+        (parts[6] as IconBtn).setOnClickListener { addToPlaylistDialog(track) }
+        row.setOnClickListener {
+            Playback.playQueue(this, adapter.items.toList(), index)
+        }
+        val longPress = adapter.onLongPress
+        if (longPress != null) {
+            row.setOnLongClickListener { longPress(track); true }
+        } else {
+            row.setOnLongClickListener(null)
+            row.isLongClickable = false
+        }
     }
 
     /** 2x2 cover collage for the tracks header, avatar when no covers yet. */
@@ -1384,7 +1746,11 @@ class MainActivity : Activity() {
 
     private fun tracksView(): View {
         val source = currentSource ?: return homeView()
-        val (scroll, col) = scrollColumn()
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), 0)
+            setBackgroundColor(Color.TRANSPARENT)
+        }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1399,7 +1765,9 @@ class MainActivity : Activity() {
             maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
         })
         titles.addView(text(
-            source.subtitle + if (tracksTotal > 0) " · " + getString(R.string.tracks_count, tracksTotal) else "",
+            source.subtitle + if (tracksTotal > 0) {
+                " · " + getString(R.string.tracks_count, tracksTotal)
+            } else "",
             13f, Th.textSecondary
         ))
         header.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1422,9 +1790,29 @@ class MainActivity : Activity() {
             if (tracks.isNotEmpty()) Playback.playQueue(this, tracks.toList(), 0)
         }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
         actions.addView(pillButton(getString(R.string.shuffle_play), false) {
-            if (tracks.isNotEmpty()) Playback.playQueue(this, tracks.toList(), tracks.indices.random(), shuffle = true)
-        }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (tracks.isNotEmpty()) {
+                Playback.playQueue(this, tracks.toList(), tracks.indices.random(), shuffle = true)
+            }
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        actions.addView(pillButton(getString(R.string.scan_tracks), false) {
+            scanSource(source)
+        }, LinearLayout.LayoutParams(-2, -2))
         col.addView(actions)
+
+        val scanRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val scanText = text("", 13f, Th.accent, true)
+        scanStatus = scanText
+        scanRow.addView(scanText, LinearLayout.LayoutParams(0, -2, 1f))
+        val cancelBtn = pillButton(getString(R.string.scan_cancel), false) {
+            scanCancelled = true
+        }
+        cancelBtn.visibility = View.GONE
+        scanCancelBtn = cancelBtn
+        scanRow.addView(cancelBtn)
+        col.addView(scanRow)
 
         val search = input(R.string.search_tracks, InputType.TYPE_CLASS_TEXT)
         search.setText(trackQuery)
@@ -1435,8 +1823,20 @@ class MainActivity : Activity() {
                 if (q != trackQuery) {
                     trackQuery = q
                     handler.postDelayed({
-                        if (screen == Screen.TRACKS) {
-                            tracks.clear(); tracksFromId = 0; loadTracks()
+                        if (screen == Screen.TRACKS && trackQuery == q) {
+                            tracks.clear()
+                            knownMessageIds.clear()
+                            tracksFromId = 0
+                            tracksPages = 0
+                            cacheLoadedFor = null
+                            loadAllActive = false
+                            trackAdapter?.notifyDataSetChanged()
+                            if (q.isEmpty()) {
+                                // Back to the full list: cache + first page.
+                                openSource(source)
+                            } else {
+                                loadTracks(firstPage = true)
+                            }
                         }
                     }, 500)
                 }
@@ -1444,28 +1844,87 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        col.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        col.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
 
-        if (tracks.isEmpty()) {
-            col.addView(text(
-                if (tracksLoading) getString(R.string.loading) else getString(R.string.no_tracks),
-                15f, Th.textSecondary
-            ))
+        val status = text("", 13f, Th.textSecondary).apply {
+            setPadding(dp(2), 0, 0, dp(8))
         }
-        tracks.forEachIndexed { i, track ->
-            col.addView(trackRow(track, onPlay = {
-                Playback.playQueue(this, tracks.toList(), i)
-            }), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        tracksStatus = status
+        col.addView(status)
+
+        if (source.kind == SourceKind.BOT) {
+            col.addView(botSection(source), LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(10)
+            })
         }
-        if (tracksFromId != 0L) {
-            col.addView(pillButton(getString(R.string.load_more), false) { loadTracks() },
-                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(6) })
+
+        val adapter = TrackAdapter(tracks)
+        trackAdapter = adapter
+        val list = ListView(this).apply {
+            this.adapter = adapter
+            divider = null
+            dividerHeight = dp(8)
+            setBackgroundColor(Color.TRANSPARENT)
+            isVerticalScrollBarEnabled = true
+            isFastScrollEnabled = true
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(10))
+            setOnScrollListener(object : AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: AbsListView?, state: Int) {}
+                override fun onScroll(
+                    view: AbsListView?, first: Int, visible: Int, total: Int
+                ) {
+                    updatePositionLabel()
+                    // Page in well before the end; never rebuild the screen.
+                    if (total > 0 && first + visible >= total - 8 &&
+                        tracksFromId != 0L && !tracksLoading && !loadAllActive
+                    ) {
+                        loadTracks()
+                    }
+                }
+            })
         }
-        scroll.viewTreeObserver.addOnScrollChangedListener {
-            val bottom = scroll.getChildAt(0).bottom - (scroll.height + scroll.scrollY)
-            if (bottom < dp(600) && tracksFromId != 0L && !tracksLoading) loadTracks()
+        tracksListView = list
+
+        val frame = FrameLayout(this)
+        frame.addView(list, FrameLayout.LayoutParams(-1, -1))
+        val pos = text("", 12f, Th.textPrimary, true).apply {
+            background = rounded(Th.bgElevated, 999, Th.outline)
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            visibility = View.GONE
         }
-        return scroll
+        positionLabel = pos
+        frame.addView(pos, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            setMargins(0, 0, dp(14), dp(14))
+        })
+        val jumps = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+        }
+        jumps.addView(iconButton(Icon.CHEVRON_UP, Th.textPrimary, R.string.jump_top, 22) {
+            loadAllActive = false
+            list.setSelection(0)
+            updatePositionLabel()
+        })
+        jumps.addView(iconButton(Icon.CHEVRON_DOWN, Th.textPrimary, R.string.jump_bottom, 22) {
+            if (tracksFromId == 0L) {
+                list.setSelection(maxOf(0, tracks.size - 1))
+                updatePositionLabel()
+            } else if (!loadAllActive) {
+                // Walk the remaining pages in the background, then jump.
+                loadAllActive = true
+                updateTracksStatus()
+                loadTracks()
+            }
+        })
+        jumps.background = rounded(Th.bgElevated, 999, Th.outline)
+        frame.addView(jumps, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END).apply {
+            setMargins(0, 0, dp(4), 0)
+        })
+        col.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        updateTracksStatus()
+        updatePositionLabel()
+        return col
     }
 
     // ---------- playlists ----------
@@ -1479,11 +1938,42 @@ class MainActivity : Activity() {
             getString(R.string.tracks_count, Store.favorites.size)
         ) {
             showingFavorites = true
+            playlistCategory = "favorites"
             currentPlaylist = null
             screen = Screen.PLAYLIST_TRACKS
             render()
         }
         col.addView(favRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+
+        // Local listening statistics (v0.6), stored only on this phone.
+        val most = Store.mostPlayed()
+        val recent = Store.recentlyPlayed()
+        val mostRow = playlistCard(
+            getString(R.string.most_played),
+            getString(R.string.tracks_count, most.size),
+            Icon.CHART
+        ) {
+            playlistCategory = "most"
+            showingFavorites = false
+            currentPlaylist = null
+            screen = Screen.PLAYLIST_TRACKS
+            render()
+        }
+        col.addView(mostRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val recentRow = playlistCard(
+            getString(R.string.recently_played),
+            getString(R.string.tracks_count, recent.size),
+            Icon.WAVE
+        ) {
+            playlistCategory = "recent"
+            showingFavorites = false
+            currentPlaylist = null
+            screen = Screen.PLAYLIST_TRACKS
+            render()
+        }
+        col.addView(recentRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        col.addView(text(getString(R.string.history_local_note), 12f, Th.textSecondary)
+            .apply { setPadding(dp(2), dp(2), 0, dp(10)) })
 
         for (playlist in Store.playlists) {
             val row = playlistCard(
@@ -1491,6 +1981,7 @@ class MainActivity : Activity() {
                 getString(R.string.tracks_count, playlist.tracks.size)
             ) {
                 showingFavorites = false
+                playlistCategory = null
                 currentPlaylist = playlist
                 screen = Screen.PLAYLIST_TRACKS
                 render()
@@ -1568,7 +2059,7 @@ class MainActivity : Activity() {
         return scroll
     }
 
-    private fun playlistCard(title: String, subtitle: String, onClick: () -> Unit): View {
+    private fun playlistCard(title: String, subtitle: String, icon: Icon? = null, onClick: () -> Unit): View {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1578,12 +2069,31 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
         val isFav = title == getString(R.string.favorites)
-        if (isFav) {
+        if (icon != null) {
+            val tile = FrameLayout(this).apply {
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(Th.surfaceVariant, Th.accentSoft)
+                ).apply {
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), strongOutline())
+                }
+            }
+            tile.addView(object : View(this) {
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    drawIcon(canvas, icon, width / 2f, height / 2f, dp(28).toFloat(), Th.accent)
+                }
+            }, FrameLayout.LayoutParams(-1, -1))
+            row.addView(tile, LinearLayout.LayoutParams(dp(58), dp(58)))
+        } else if (isFav) {
             val tile = FrameLayout(this).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.TL_BR,
                     intArrayOf(Th.waveform, Th.accent, Th.error)
-                ).apply { cornerRadius = dp(16).toFloat() }
+                ).apply {
+                    cornerRadius = dp(16).toFloat()
+                    setStroke(dp(1), strongOutline())
+                }
             }
             tile.addView(object : View(this) {
                 override fun onDraw(canvas: android.graphics.Canvas) {
@@ -1625,11 +2135,26 @@ class MainActivity : Activity() {
     }
 
     private fun playlistTracksView(): View {
-        val list: List<Track> = if (showingFavorites) Store.favorites
-        else currentPlaylist?.tracks ?: emptyList()
-        val title = if (showingFavorites) getString(R.string.favorites)
-        else currentPlaylist?.name ?: ""
-        val (scroll, col) = scrollColumn()
+        val most = if (playlistCategory == "most") Store.mostPlayed() else emptyList()
+        val list: List<Track> = when (playlistCategory) {
+            "most" -> most.map { it.first }
+            "recent" -> Store.recentlyPlayed()
+            "favorites" -> Store.favorites
+            else -> if (showingFavorites) Store.favorites
+            else currentPlaylist?.tracks ?: emptyList()
+        }
+        val title = when (playlistCategory) {
+            "most" -> getString(R.string.most_played)
+            "recent" -> getString(R.string.recently_played)
+            "favorites" -> getString(R.string.favorites)
+            else -> if (showingFavorites) getString(R.string.favorites)
+            else currentPlaylist?.name ?: ""
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), 0)
+            setBackgroundColor(Color.TRANSPARENT)
+        }
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -1637,7 +2162,14 @@ class MainActivity : Activity() {
         header.addView(iconButton(Icon.CHEVRON_RIGHT, Th.textPrimary, R.string.back, 26) {
             showTab(Screen.PLAYLISTS)
         }.apply { rotation = 180f })
-        header.addView(text(title, 20f, Th.textPrimary, true), LinearLayout.LayoutParams(0, -2, 1f))
+        val headTitles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        headTitles.addView(text(title, 20f, Th.textPrimary, true).apply {
+            maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        headTitles.addView(text(
+            getString(R.string.tracks_count, list.size), 13f, Th.textSecondary
+        ))
+        header.addView(headTitles, LinearLayout.LayoutParams(0, -2, 1f))
         col.addView(header)
         if (list.isNotEmpty()) {
             val actions = LinearLayout(this).apply {
@@ -1649,30 +2181,56 @@ class MainActivity : Activity() {
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
             actions.addView(pillButton(getString(R.string.shuffle_play), false) {
                 Playback.playQueue(this, list.toList(), list.indices.random(), shuffle = true)
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+            actions.addView(pillButton(getString(R.string.scan_tracks), false) {
+                scanPlaylist(list)
+            }, LinearLayout.LayoutParams(-2, -2))
             col.addView(actions)
+            val scanRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val scanText = text("", 13f, Th.accent, true)
+            scanStatus = scanText
+            scanRow.addView(scanText, LinearLayout.LayoutParams(0, -2, 1f))
+            val cancelBtn = pillButton(getString(R.string.scan_cancel), false) {
+                scanCancelled = true
+            }
+            cancelBtn.visibility = View.GONE
+            scanCancelBtn = cancelBtn
+            scanRow.addView(cancelBtn)
+            col.addView(scanRow)
         } else {
             col.addView(text(getString(R.string.empty_playlist), 15f, Th.textSecondary)
                 .apply { setPadding(0, dp(16), 0, 0) })
         }
-        list.forEachIndexed { i, track ->
-            col.addView(trackRow(track, onPlay = {
-                Playback.playQueue(this, list.toList(), i)
-            }, onLongPress = {
-                if (!showingFavorites) {
-                    AlertDialog.Builder(this)
-                        .setMessage(getString(R.string.remove_track) + ": " + track.title)
-                        .setPositiveButton(R.string.delete) { _, _ ->
-                            currentPlaylist?.tracks?.remove(track)
-                            Store.save()
-                            renderContent()
-                        }
-                        .setNegativeButton(R.string.cancel, null)
-                        .show()
-                }
-            }), LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        val adapter = TrackAdapter(list)
+        adapter.playsByKey = most.associate { it.first.key to it.second }
+        if (playlistCategory == null && !showingFavorites) {
+            adapter.onLongPress = { track ->
+                AlertDialog.Builder(this)
+                    .setMessage(getString(R.string.remove_track) + ": " + track.title)
+                    .setPositiveButton(R.string.delete) { _, _ ->
+                        currentPlaylist?.tracks?.remove(track)
+                        Store.save()
+                        renderContent()
+                    }
+                    .setNegativeButton(R.string.cancel, null)
+                    .show()
+            }
         }
-        return scroll
+        trackAdapter = adapter
+        val listView = ListView(this).apply {
+            this.adapter = adapter
+            divider = null
+            dividerHeight = dp(8)
+            setBackgroundColor(Color.TRANSPARENT)
+            clipToPadding = false
+            setPadding(0, 0, 0, dp(10))
+        }
+        tracksListView = listView
+        col.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
+        return col
     }
 
     private fun addToPlaylistDialog(track: Track) {
@@ -1864,7 +2422,9 @@ class MainActivity : Activity() {
             addView(langRow)
         })
 
+        playerSettingsSection(col)
         appearanceSection(col)
+        backupSection(col)
         visibilitySection(col)
         col.addView(text(getString(R.string.battery_title), 16f, Th.textPrimary, true)
             .apply { setPadding(0, dp(24), 0, dp(6)) })
@@ -1890,7 +2450,7 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-2, -2))
 
         col.addView(text(
-            getString(R.string.version, "0.4.1", "1.8.73"),
+            getString(R.string.version, "0.6", "1.8.73"),
             13f, Th.textSecondary
         ).apply { setPadding(0, dp(24), 0, dp(10)) })
 
@@ -1988,6 +2548,211 @@ class MainActivity : Activity() {
     }
 
 
+    // ---------- player settings (one place, v0.6) ----------
+    private fun chipRow(
+        col: LinearLayout, labelRes: Int,
+        options: List<Pair<String, String>>, selected: String,
+        onPick: (String) -> Unit
+    ) {
+        col.addView(text(getString(labelRes), 15f, Th.textPrimary, true)
+            .apply { setPadding(0, dp(16), 0, dp(8)) })
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((value, label) in options) {
+            row.addView(pillButton(label, selected == value) { onPick(value) },
+                LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        }
+        col.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(row)
+        })
+    }
+
+    private fun playerSettingsSection(col: LinearLayout) {
+        col.addView(text(getString(R.string.player_settings), 18f, Th.textPrimary, true)
+            .apply { setPadding(0, dp(24), 0, dp(2)) })
+        chipRow(
+            col, R.string.visualizer,
+            listOf(
+                "bars" to getString(R.string.viz_bars),
+                "line" to getString(R.string.viz_line),
+                "ring" to getString(R.string.viz_ring),
+                "off" to getString(R.string.viz_off)
+            ),
+            Store.visualizerType
+        ) { v ->
+            Store.visualizerType = v
+            if (v != "off") Store.showWave = true
+            Store.save()
+            renderContent()
+        }
+        chipRow(
+            col, R.string.theme_animation,
+            listOf(
+                "on" to getString(R.string.anim_on),
+                "reduced" to getString(R.string.anim_reduced),
+                "off" to getString(R.string.anim_off)
+            ),
+            Store.themeAnimation
+        ) { v ->
+            Store.themeAnimation = v
+            Store.save()
+            render()
+        }
+        // Sleep timer with visible current state.
+        val sleepState = when {
+            Playback.sleepEndsAtMs > 0 -> getString(
+                R.string.sleep_remaining, formatMs(Playback.sleepRemainingMs)
+            )
+            Playback.sleepAtTrackEnd -> getString(R.string.sleep_end_track)
+            else -> getString(R.string.sleep_off)
+        }
+        chipRow(
+            col, R.string.sleep_timer,
+            listOf(
+                "-1" to getString(R.string.sleep_off),
+                "15" to getString(R.string.sleep_minutes, 15),
+                "30" to getString(R.string.sleep_minutes, 30),
+                "45" to getString(R.string.sleep_minutes, 45),
+                "60" to getString(R.string.sleep_minutes, 60),
+                "0" to getString(R.string.sleep_end_track)
+            ),
+            when {
+                Playback.sleepAtTrackEnd -> "0"
+                Playback.sleepEndsAtMs > 0 -> "15"
+                else -> "-1"
+            }
+        ) { v ->
+            Playback.setSleepTimer(v.toInt())
+            renderContent()
+        }
+        col.addView(text(
+            getString(R.string.sleep_timer) + ": " + sleepState,
+            13f, Th.textSecondary
+        ).apply { setPadding(0, dp(6), 0, 0) })
+        chipRow(
+            col, R.string.playback_speed,
+            listOf("0.5", "0.75", "1", "1.25", "1.5", "2").map { it to (it + "x") },
+            Store.playbackSpeed.toString().removeSuffix(".0")
+        ) { v ->
+            Playback.setSpeed(v.toFloat())
+            renderContent()
+        }
+        chipRow(
+            col, R.string.repeat_default,
+            listOf(
+                "0" to getString(R.string.repeat_off),
+                "1" to getString(R.string.repeat_all),
+                "2" to getString(R.string.repeat_one)
+            ),
+            Store.defaultRepeat.toString()
+        ) { v ->
+            Store.defaultRepeat = v.toInt()
+            Store.save()
+            Playback.player?.repeatMode = Store.defaultRepeat
+            renderContent()
+        }
+        fun toggleRow(labelRes: Int, checked: Boolean, onChange: (Boolean) -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(6), 0, dp(6))
+            }
+            row.addView(text(getString(labelRes), 14f, Th.textPrimary),
+                LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(Switch(this).apply {
+                isChecked = checked
+                setOnCheckedChangeListener { _, v -> onChange(v) }
+            })
+            col.addView(row)
+        }
+        toggleRow(R.string.shuffle_default, Store.defaultShuffle) { v ->
+            Store.defaultShuffle = v
+            Store.save()
+            Playback.player?.shuffleModeEnabled = v
+        }
+        toggleRow(R.string.show_wave, Store.showWave) { v ->
+            Store.showWave = v
+            Store.save()
+        }
+        toggleRow(R.string.show_source_chip, Store.showSourceChip) { v ->
+            Store.showSourceChip = v
+            Store.save()
+        }
+        col.addView(pillButton(getString(R.string.clear_history), false) {
+            AlertDialog.Builder(this)
+                .setMessage(R.string.clear_history)
+                .setPositiveButton(R.string.delete) { _, _ ->
+                    Store.clearHistory()
+                    toast(getString(R.string.history_cleared))
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
+        col.addView(text(getString(R.string.history_local_note), 12f, Th.textSecondary)
+            .apply { setPadding(0, dp(6), 0, 0) })
+    }
+
+    // ---------- library backup (v0.6) ----------
+    private fun backupSection(col: LinearLayout) {
+        col.addView(text(getString(R.string.backup_title), 18f, Th.textPrimary, true)
+            .apply { setPadding(0, dp(24), 0, dp(6)) })
+        col.addView(text(getString(R.string.backup_body), 13f, Th.textSecondary))
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(12), 0, 0)
+        }
+        row.addView(primaryButton(getString(R.string.backup_export)) {
+            val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "application/json"
+                putExtra(Intent.EXTRA_TITLE, "tgwave-backup.json")
+            }
+            startActivityForResult(intent, REQ_EXPORT_BACKUP)
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(8) })
+        row.addView(pillButton(getString(R.string.backup_import), false) {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    arrayOf("application/json", "text/plain", "application/octet-stream")
+                )
+            }
+            startActivityForResult(intent, REQ_IMPORT_BACKUP)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(row)
+    }
+
+    /** Sleep timer label for the player chip; empty when off. */
+    private fun sleepLabel(): String = when {
+        Playback.sleepEndsAtMs > 0 -> getString(
+            R.string.sleep_remaining, formatMs(Playback.sleepRemainingMs)
+        )
+        Playback.sleepAtTrackEnd ->
+            getString(R.string.sleep_timer) + ": " + getString(R.string.sleep_end_track)
+        else -> ""
+    }
+
+    private fun sleepDialog() {
+        val options = listOf(
+            -1 to getString(R.string.sleep_off),
+            15 to getString(R.string.sleep_minutes, 15),
+            30 to getString(R.string.sleep_minutes, 30),
+            45 to getString(R.string.sleep_minutes, 45),
+            60 to getString(R.string.sleep_minutes, 60),
+            0 to getString(R.string.sleep_end_track)
+        )
+        AlertDialog.Builder(this)
+            .setTitle(R.string.sleep_timer)
+            .setItems(options.map { it.second }.toTypedArray()) { _, which ->
+                Playback.setSleepTimer(options[which].first)
+                renderContent()
+                renderMiniPlayer()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
     // ---------- appearance / skins ----------
     private fun appearanceSection(col: LinearLayout) {
         col.addView(text(getString(R.string.appearance), 18f, Th.textPrimary, true)
@@ -2001,22 +2766,6 @@ class MainActivity : Activity() {
             isHorizontalScrollBarEnabled = false
             addView(cardsRow)
         })
-        col.addView(text(getString(R.string.theme_animation), 15f, Th.textPrimary, true)
-            .apply { setPadding(0, dp(16), 0, dp(8)) })
-        val animRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        for ((mode, labelRes) in listOf(
-            "on" to R.string.anim_on,
-            "reduced" to R.string.anim_reduced,
-            "off" to R.string.anim_off
-        )) {
-            val chip = pillButton(getString(labelRes), Store.themeAnimation == mode) {
-                Store.themeAnimation = mode
-                Store.save()
-                render()
-            }
-            animRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
-        }
-        col.addView(animRow)
         col.addView(primaryButton(getString(R.string.import_theme)) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -2091,7 +2840,11 @@ class MainActivity : Activity() {
         val bg = entry.colors["background"] ?: Th.bg
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(bg, 20, entry.colors["outline"] ?: Th.outline)
+            background = rounded(
+                bg, 20,
+                blend(entry.colors["outline"] ?: Th.outline,
+                    entry.colors["textPrimary"] ?: Th.textPrimary, 0.45f)
+            )
             setPadding(dp(12), dp(12), dp(12), dp(10))
         }
         val mockDef = ThemeDef(
@@ -2180,8 +2933,12 @@ class MainActivity : Activity() {
         val selected = Themes.current.id == def.id
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(def.color("background"), 20,
-                if (selected) def.color("accent") else def.color("outline"))
+            background = rounded(
+                def.color("background"), 20,
+                if (selected) def.color("accent")
+                else blend(def.color("outline"), def.color("textPrimary"), 0.45f),
+                if (selected) 2 else 1
+            )
             setPadding(dp(12), dp(12), dp(12), dp(10))
             isClickable = true
             setOnClickListener { applyTheme(def) }
@@ -2273,7 +3030,7 @@ class MainActivity : Activity() {
         if (def.animated) {
             card.addView(text(getString(R.string.theme_animated), 10f, def.color("accent"), true)
                 .apply {
-                    background = rounded(def.color("accentSoft"), 999)
+                    background = rounded(def.color("accentSoft"), 999, def.color("accent"))
                     setPadding(dp(8), dp(2), dp(8), dp(2))
                     layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(5) }
                 })
@@ -2293,7 +3050,64 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQ_IMPORT_THEME || resultCode != RESULT_OK) return
+        if (resultCode != RESULT_OK) return
+        if (requestCode == REQ_EXPORT_BACKUP) {
+            val uri = data?.data ?: return
+            Thread {
+                val ok = runCatching {
+                    val text = Backup.exportString()
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(text.toByteArray(Charsets.UTF_8))
+                    } ?: throw IllegalStateException("no stream")
+                }.isSuccess
+                runOnUiThread {
+                    toast(getString(if (ok) R.string.backup_exported else R.string.backup_failed))
+                }
+            }.start()
+            return
+        }
+        if (requestCode == REQ_IMPORT_BACKUP) {
+            val uri = data?.data ?: return
+            Thread {
+                val result = runCatching {
+                    val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                        val buffer = ByteArray(20 * 1024 * 1024 + 1)
+                        var total = 0
+                        while (true) {
+                            val n = input.read(buffer, total, buffer.size - total)
+                            if (n < 0) break
+                            total += n
+                            if (total >= buffer.size) break
+                        }
+                        if (total > 20 * 1024 * 1024) throw IllegalArgumentException("json")
+                        buffer.copyOf(total)
+                    } ?: throw IllegalArgumentException("json")
+                    Backup.importString(String(bytes, Charsets.UTF_8))
+                }
+                runOnUiThread {
+                    result.onSuccess { report ->
+                        Themes.applyStored()
+                        applyWindowColors()
+                        toast(getString(
+                            R.string.backup_imported,
+                            report.favoritesAdded, report.playlistsAdded,
+                            report.playlistTracksAdded, report.pinnedAdded,
+                            report.historyAdded
+                        ))
+                        render()
+                    }.onFailure { e ->
+                        toast(getString(when (e.message) {
+                            "format" -> R.string.backup_bad_format
+                            "version" -> R.string.backup_bad_version
+                            else -> R.string.backup_bad_json
+                        }))
+                        Logg.log("Backup import rejected: ${e.message}")
+                    }
+                }
+            }.start()
+            return
+        }
+        if (requestCode != REQ_IMPORT_THEME) return
         val uri = data?.data ?: return
         Thread {
             val result = runCatching {
@@ -2456,9 +3270,12 @@ class MainActivity : Activity() {
         val fontExtra = ((resources.configuration.fontScale - 1f).coerceAtLeast(0f) * 160).toInt()
         // On short screens the wave strip shrinks first, then the cover;
         // controls are never compressed or pushed off-screen.
-        val waveDp = if (heightDp < 720) 22 else 46
+        val waveVisible = Store.showWave && Store.visualizerType != "off"
+        val waveDp = if (!waveVisible) 0 else if (heightDp < 720) 22 else 46
         val reservedDp = 492 - (46 - waveDp) + fontExtra +
-            if (Playback.isBuffering) 38 else 0
+            (if (Playback.isBuffering) 38 else 0) +
+            (if (Store.showSourceChip) 0 else -42) +
+            (if (Playback.sleepActive) 30 else 0)
         val coverDp = minOf(widthDp - 64, heightDp - reservedDp)
             .coerceIn(72, 330)
         val coverWrap = FrameLayout(this)
@@ -2472,7 +3289,7 @@ class MainActivity : Activity() {
             setMargins(dp(10), dp(16), dp(10), 0)
         })
         coverWrap.addView(
-            CoverView(this, t.title + t.performer, t.thumbFileId, t.miniThumb, 28),
+            CoverView(this, t.title + t.performer, t.thumbFileId, t.miniThumb, 28, big = true),
             FrameLayout.LayoutParams(dp(coverDp), dp(coverDp), Gravity.CENTER).apply {
                 setMargins(dp(4), dp(6), dp(4), dp(6))
             }
@@ -2533,7 +3350,27 @@ class MainActivity : Activity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         chipRow.addView(chip)
-        col.addView(chipRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        if (Store.showSourceChip) {
+            col.addView(chipRow, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+        if (Playback.sleepActive) {
+            val sc = text(sleepLabel(), 13f, Th.accent, true).apply {
+                gravity = Gravity.CENTER
+                background = rounded(Th.accentSoft, 999, Th.accent)
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+            }
+            sleepChip = sc
+            val sleepRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            sleepRow.addView(sc)
+            col.addView(sleepRow, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(10)
+            })
+        } else {
+            sleepChip = null
+        }
 
         // Thick 3-zone seek bar: played amber / buffered grey-blue / rest dark.
         fun zone(color: Int): ClipDrawable {
@@ -2658,12 +3495,30 @@ class MainActivity : Activity() {
         secondary.addView(iconButton(Icon.QUEUE, Th.textSecondary, R.string.queue, 24) {
             queueDialog()
         })
+        secondary.addView(iconButton(
+            Icon.MOON, if (Playback.sleepActive) Th.accent else Th.textSecondary,
+            R.string.sleep_timer, 24
+        ) {
+            sleepDialog()
+        }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(28) })
+        secondary.addView(iconButton(
+            Icon.EXPAND, Th.textSecondary, R.string.effects_fullscreen, 24
+        ) {
+            effectsControlsVisible = true
+            screen = Screen.EFFECTS
+            render()
+        }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(28) })
         col.addView(secondary)
 
-        val wave = ReactiveWaveView(this).apply { waveEnabled = waveAllowed() }
-        col.addView(wave, LinearLayout.LayoutParams(-1, dp(waveDp)).apply {
-            topMargin = dp(10)
-        })
+        if (waveVisible) {
+            val wave = ReactiveWaveView(this).apply {
+                waveEnabled = waveAllowed()
+                mode = Store.visualizerType
+            }
+            col.addView(wave, LinearLayout.LayoutParams(-1, dp(waveDp)).apply {
+                topMargin = dp(10)
+            })
+        }
 
         if (Playback.isBuffering) {
             col.addView(text(getString(R.string.buffering), 14f, Th.textSecondary).apply {
@@ -2674,6 +3529,367 @@ class MainActivity : Activity() {
         Td.refreshFile(t.fileId) { if (screen == Screen.PLAYER) updatePlayerProgress() }
         updatePlayerProgress()
         return scroll
+    }
+
+    // ---------- fullscreen effects (v0.6) ----------
+    /**
+     * Theme background + particles (animated only here and on the full
+     * player) with a big visualizer driven by the real playback RMS.
+     * Minimal controls; tap toggles them, Back exits. Battery saver and
+     * the animation setting still win: the scene goes static.
+     */
+    private fun effectsView(): View {
+        val t = Playback.current ?: return homeView()
+        val frame = FrameLayout(this).apply {
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = true
+            setOnClickListener {
+                effectsControlsVisible = !effectsControlsVisible
+                renderContent()
+            }
+        }
+        val wave = ReactiveWaveView(this).apply {
+            waveEnabled = waveAllowed()
+            mode = if (Store.visualizerType == "off") "bars" else Store.visualizerType
+        }
+        frame.addView(wave, FrameLayout.LayoutParams(-1, -1).apply {
+            setMargins(dp(16), dp(90), dp(16), dp(150))
+        })
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(36), dp(24), 0)
+        }
+        titles.addView(text(t.title, 24f, Th.textPrimary, true).apply {
+            gravity = Gravity.CENTER
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        titles.addView(text(
+            t.performer.ifBlank { getString(R.string.unknown_artist) },
+            15f, Th.accent, true
+        ).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) })
+        if (Playback.sleepActive) {
+            val sc = text(sleepLabel(), 13f, Th.accent, true)
+            sleepChip = sc
+            titles.addView(sc.apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
+        }
+        frame.addView(titles, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        if (effectsControlsVisible) {
+            val bottom = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(20), 0, dp(20), dp(28))
+            }
+            val controls = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                background = rounded(Th.bgElevated, 999, Th.outline)
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+            }
+            controls.addView(iconButton(Icon.PREV, Th.textPrimary, R.string.prev_track, 28) {
+                Playback.previous()
+            })
+            controls.addView(playButton(60) { Playback.toggle() },
+                LinearLayout.LayoutParams(dp(60), dp(60)).apply {
+                    leftMargin = dp(12); rightMargin = dp(12)
+                })
+            controls.addView(iconButton(Icon.NEXT, Th.textPrimary, R.string.next_track, 28) {
+                Playback.next()
+            })
+            controls.addView(iconButton(Icon.CHEVRON_DOWN, Th.textPrimary, R.string.back, 26) {
+                screen = Screen.PLAYER
+                render()
+            }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
+            bottom.addView(controls)
+            bottom.addView(text(getString(R.string.effects_hint), 12f, Th.textSecondary)
+                .apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
+            frame.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+        return frame
+    }
+
+    // ---------- track scan / check (v0.6) ----------
+    private fun setScanUi(running: Boolean, label: String = "") {
+        scanStatus?.text = label
+        scanCancelBtn?.visibility = if (running) View.VISIBLE else View.GONE
+    }
+
+    private fun scanResultDialog(total: Int, available: Int, unavailable: List<Track>, fresh: Int) {
+        var msg = getString(R.string.scan_result, total, available, unavailable.size, fresh)
+        if (unavailable.isNotEmpty()) {
+            msg += "\n\n" + getString(R.string.scan_unavailable_title) + ":\n" +
+                unavailable.take(30).joinToString("\n") {
+                    "- " + it.title +
+                        if (it.performer.isNotBlank()) " - " + it.performer else ""
+                }
+            if (unavailable.size > 30) msg += "\n..."
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.scan_tracks)
+            .setMessage(msg)
+            .setPositiveButton(R.string.confirm, null)
+            .show()
+    }
+
+    /**
+     * Background metadata scan of a whole source: pages of 100, progress +
+     * cancel, exact addresses (chat/topic/message/unique id) compared with
+     * what we had; unavailable tracks are marked. Audio files are never
+     * downloaded — this is SearchChatMessages metadata only.
+     */
+    private fun scanSource(source: Source) {
+        if (scanning) return
+        scanning = true
+        scanCancelled = false
+        val baseline = tracks.toList()
+        val baselineComplete = tracksTotal > 0 && baseline.size >= tracksTotal
+        val found = mutableListOf<Track>()
+        val foundIds = mutableSetOf<Long>()
+        var fromId = 0L
+        var total = tracksTotal
+        setScanUi(true, getString(R.string.scan_running, 0, maxOf(total, 0)))
+        fun finish(cancelled: Boolean) {
+            scanning = false
+            setScanUi(false)
+            if (cancelled) {
+                toast(getString(R.string.scan_cancelled))
+                Logg.log("Scan ${source.title} cancelled at ${found.size}/$total")
+                return
+            }
+            val diff = Logic.scanDiff(
+                if (baselineComplete) baseline.map { it.key }.toSet() else emptySet(),
+                found.map { it.key }.toSet()
+            )
+            val unavailableTracks = baseline.filter { it.key in diff.unavailableKeys }
+            Store.unavailableKeys.removeAll(found.map { it.key }.toSet())
+            Store.unavailableKeys.addAll(diff.unavailableKeys)
+            Store.save()
+            // Fresh metadata becomes the list + cache, in server order.
+            if (currentSource?.key == source.key && trackQuery.isEmpty()) {
+                tracks.clear()
+                tracks.addAll(found)
+                knownMessageIds.clear()
+                knownMessageIds.addAll(foundIds)
+                tracksTotal = total
+                tracksFromId = 0
+                TrackCache.save(source, tracks, tracksTotal)
+                Store.markOpened(source, tracksTotal)
+                trackAdapter?.notifyDataSetChanged()
+                updateTracksStatus()
+                updatePositionLabel()
+            }
+            Logg.log(
+                "Scan ${source.title}: ${found.size} found, " +
+                    "${diff.unavailableKeys.size} unavailable, ${diff.newKeys.size} new"
+            )
+            scanResultDialog(
+                found.size, found.size - 0, unavailableTracks,
+                if (baselineComplete) diff.newKeys.size else 0
+            )
+        }
+        fun page() {
+            if (scanCancelled) { finish(true); return }
+            val topic = if (source.topicId != 0) TdApi.MessageTopicForum(source.topicId) else null
+            Td.send(
+                TdApi.SearchChatMessages(
+                    source.chatId, topic, "", null, fromId, 0, 100,
+                    TdApi.SearchMessagesFilterAudio()
+                )
+            ) { r ->
+                when (r) {
+                    is TdApi.FoundChatMessages -> {
+                        total = r.totalCount
+                        fromId = r.nextFromMessageId
+                        for (m in r.messages) {
+                            Track.fromMessage(m, source)?.let { t ->
+                                if (foundIds.add(t.messageId)) found.add(t)
+                            }
+                        }
+                        setScanUi(true, getString(R.string.scan_running, found.size, total))
+                        if (fromId != 0L) page() else finish(false)
+                    }
+                    is TdApi.Error -> {
+                        scanning = false
+                        setScanUi(false)
+                        toast(getString(R.string.err_load_tracks, Td.humanError(r)))
+                    }
+                    else -> finish(false)
+                }
+            }
+        }
+        page()
+    }
+
+    /** Playlist/favorites check: GetMessage per track, metadata only. */
+    private fun scanPlaylist(list: List<Track>) {
+        if (scanning || list.isEmpty()) return
+        scanning = true
+        scanCancelled = false
+        val unavailable = mutableListOf<Track>()
+        var checked = 0
+        setScanUi(true, getString(R.string.scan_running, 0, list.size))
+        fun step(i: Int) {
+            if (scanCancelled) {
+                scanning = false
+                setScanUi(false)
+                toast(getString(R.string.scan_cancelled))
+                return
+            }
+            if (i >= list.size) {
+                scanning = false
+                setScanUi(false)
+                Store.unavailableKeys.removeAll(
+                    list.filter { it !in unavailable }.map { it.key }.toSet()
+                )
+                Store.unavailableKeys.addAll(unavailable.map { it.key })
+                Store.save()
+                trackAdapter?.notifyDataSetChanged()
+                Logg.log("Playlist scan: ${list.size - unavailable.size}/${list.size} available")
+                scanResultDialog(list.size, list.size - unavailable.size, unavailable, 0)
+                return
+            }
+            val track = list[i]
+            Td.refreshTrack(track) { fresh ->
+                checked++
+                if (fresh == null) unavailable.add(track)
+                setScanUi(true, getString(R.string.scan_running, checked, list.size))
+                step(i + 1)
+            }
+        }
+        step(0)
+    }
+
+    // ---------- writing to bots (v0.6) ----------
+    private fun botMsgFrom(msg: TdApi.Message): BotMsg? {
+        val text = when (val c = msg.content) {
+            is TdApi.MessageText -> c.text?.text ?: ""
+            is TdApi.MessageAudio -> "♪ " + (c.audio.title ?: c.audio.fileName ?: "Audio")
+            else -> return null
+        }
+        val markup = msg.replyMarkup as? TdApi.ReplyMarkupInlineKeyboard
+        val buttons = markup?.rows?.map { row ->
+            row.map { btn -> (btn.text ?: "") to btn.type }
+        } ?: emptyList()
+        return BotMsg(msg.id, text, msg.isOutgoing, buttons)
+    }
+
+    private fun loadBotHistory(source: Source) {
+        Td.send(TdApi.GetChatHistory(source.chatId, 0, 0, 30, false)) { r ->
+            if (r !is TdApi.Messages) return@send
+            if (currentSource?.key != source.key) return@send
+            val msgs = r.messages.toList().reversed().mapNotNull { botMsgFrom(it) }
+            botMessages.clear()
+            botMessages.addAll(msgs.takeLast(30))
+            renderBotReplies()
+        }
+    }
+
+    private fun botSection(source: Source): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Th.surface, 20, Th.outline)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        box.addView(text(getString(R.string.bot_replies), 15f, Th.textPrimary, true))
+        box.addView(text(getString(R.string.bot_warning), 12f, Th.textSecondary)
+            .apply { setPadding(0, dp(4), 0, dp(10)) })
+        val replies = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        botRepliesBox = replies
+        box.addView(replies)
+        val inputRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        val input = input(R.string.bot_write_hint, InputType.TYPE_CLASS_TEXT)
+        inputRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply {
+            rightMargin = dp(8)
+        })
+        inputRow.addView(primaryButton(getString(R.string.bot_send)) {
+            val text = input.text.toString().trim()
+            if (text.isEmpty()) return@primaryButton
+            input.setText("")
+            Td.sendBotText(source.chatId, text) { error ->
+                if (error != null) toast(error)
+                else {
+                    toast(getString(R.string.bot_sent))
+                    // Replies arrive via UpdateNewMessage; this is a
+                    // fallback refresh in case an update was missed.
+                    handler.postDelayed({
+                        if (currentSource?.key == source.key && screen == Screen.TRACKS) {
+                            loadBotHistory(source)
+                        }
+                    }, 2500)
+                }
+            }
+        }, LinearLayout.LayoutParams(-2, -2))
+        box.addView(inputRow)
+        renderBotReplies()
+        return box
+    }
+
+    private fun renderBotReplies() {
+        val box = botRepliesBox ?: return
+        val source = currentSource ?: return
+        box.removeAllViews()
+        val visible = botMessages.takeLast(6)
+        if (visible.isEmpty()) {
+            box.addView(text(getString(R.string.bot_no_replies), 13f, Th.textSecondary))
+            return
+        }
+        for (msg in visible) {
+            val bubble = text(msg.text.take(600), 13f,
+                if (msg.outgoing) Th.accent else Th.textPrimary)
+            bubble.background = rounded(
+                if (msg.outgoing) Th.accentSoft else Th.bgElevated, 16,
+                if (msg.outgoing) Th.accent else Th.outline
+            )
+            bubble.setPadding(dp(12), dp(8), dp(12), dp(8))
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = if (msg.outgoing) Gravity.END else Gravity.START
+            }
+            row.addView(bubble, LinearLayout.LayoutParams(-2, -2))
+            box.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(6)
+            })
+        }
+        // Inline buttons of the latest bot message.
+        val latest = botMessages.lastOrNull { !it.outgoing && it.buttons.isNotEmpty() }
+        if (latest != null) {
+            for (buttonRow in latest.buttons) {
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding(0, dp(4), 0, 0)
+                }
+                for ((label, type) in buttonRow) {
+                    row.addView(pillButton(label.take(40), false) {
+                        when (type) {
+                            is TdApi.InlineKeyboardButtonTypeCallback ->
+                                Td.pressBotButton(source.chatId, latest.messageId, type.data) { answer ->
+                                    if (!answer.isNullOrBlank()) toast(answer)
+                                    handler.postDelayed({
+                                        if (currentSource?.key == source.key &&
+                                            screen == Screen.TRACKS
+                                        ) loadBotHistory(source)
+                                    }, 1500)
+                                }
+                            is TdApi.InlineKeyboardButtonTypeUrl -> {
+                                runCatching {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(type.url)))
+                                }.onFailure { toast(getString(R.string.bot_button_unsupported)) }
+                            }
+                            else -> toast(getString(R.string.bot_button_unsupported))
+                        }
+                    }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+                }
+                box.addView(HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(row)
+                })
+            }
+        }
     }
 
     /** The source a track came from, for pinning from the player. */
@@ -2736,6 +3952,8 @@ class MainActivity : Activity() {
         private var currentActivity: MainActivity? = null
         private var listenersRegistered = false
         private const val REQ_IMPORT_THEME = 42
+        private const val REQ_EXPORT_BACKUP = 43
+        private const val REQ_IMPORT_BACKUP = 44
         private const val DONATION_ADDRESS = "UQDR507Uz6prXUDW2owNlorL4w9xvs-WUqEUKCn6nAXiWKL5"
     }
 }

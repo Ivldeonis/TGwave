@@ -16,7 +16,9 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -254,6 +256,89 @@ object Playback {
     var index: Int = -1
         private set
     var errorMessage: String? = null
+    /** Human "track unavailable, skipped" notice for the UI toast. */
+    var noticeMessage: String? = null
+    private var pendingPlay = false
+    private var recoveringKey: String? = null
+    private val errorRecoveredKeys = mutableSetOf<String>()
+    private var recordedKey: String? = null
+    private var appCtx: Context? = null
+
+    // Sleep timer (v0.6): lives here + in the foreground service process,
+    // so it survives the activity being minimized or closed.
+    var sleepEndsAtMs: Long = 0
+        private set
+    var sleepAtTrackEnd: Boolean = false
+        private set
+    private val sleepHandler = Handler(Looper.getMainLooper())
+    private var sleepTick: Runnable? = null
+    val sleepActive: Boolean get() = sleepEndsAtMs > 0 || sleepAtTrackEnd
+    val sleepRemainingMs: Long
+        get() = if (sleepEndsAtMs > 0) (sleepEndsAtMs - System.currentTimeMillis()).coerceAtLeast(0) else 0
+
+    /** minutes > 0: timed; minutes == 0: end of track; minutes < 0: off. */
+    fun setSleepTimer(minutes: Int) {
+        cancelSleepTicks()
+        player?.volume = 1f
+        when {
+            minutes > 0 -> {
+                sleepEndsAtMs = System.currentTimeMillis() + minutes * 60_000L
+                sleepAtTrackEnd = false
+                scheduleSleepTick()
+                Logg.log("Sleep timer: $minutes min")
+            }
+            minutes == 0 -> {
+                sleepEndsAtMs = 0
+                sleepAtTrackEnd = true
+                Logg.log("Sleep timer: end of track")
+            }
+            else -> {
+                sleepEndsAtMs = 0
+                sleepAtTrackEnd = false
+                Logg.log("Sleep timer: off")
+            }
+        }
+        service?.updateNotification()
+        notifyChanged()
+    }
+
+    private fun cancelSleepTicks() {
+        sleepTick?.let { sleepHandler.removeCallbacks(it) }
+        sleepTick = null
+    }
+
+    private fun scheduleSleepTick() {
+        cancelSleepTicks()
+        val tick = object : Runnable {
+            override fun run() {
+                val remaining = sleepRemainingMs
+                if (sleepEndsAtMs == 0L) return
+                if (remaining <= 0L) {
+                    sleepEndsAtMs = 0
+                    player?.pause()
+                    player?.volume = 1f
+                    Logg.log("Sleep timer fired: paused")
+                    persist()
+                    service?.updateNotification()
+                    notifyChanged()
+                    return
+                }
+                // Smooth fade over the last 10 seconds.
+                player?.volume = Logic.sleepFadeVolume(remaining)
+                sleepHandler.postDelayed(this, if (remaining < 12_000) 250 else 1000)
+            }
+        }
+        sleepTick = tick
+        sleepHandler.postDelayed(tick, 500)
+    }
+
+    fun setSpeed(speed: Float) {
+        Store.playbackSpeed = Logic.clampSpeed(speed)
+        Store.save()
+        player?.setPlaybackSpeed(Store.playbackSpeed)
+        Logg.log("Playback speed: ${Store.playbackSpeed}x")
+        notifyChanged()
+    }
     val listeners = CopyOnWriteArrayList<() -> Unit>()
     private var pendingQueue: Pair<List<Track>, Int>? = null
     private var pendingShuffle = false
@@ -283,6 +368,8 @@ object Playback {
 
     fun playQueue(ctx: Context, tracks: List<Track>, startIndex: Int, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
+        appCtx = ctx.applicationContext
+        pendingPlay = true
         pendingQueue = tracks to startIndex
         pendingShuffle = shuffle
         ensureService(ctx)
@@ -290,6 +377,7 @@ object Playback {
     }
 
     fun ensureService(ctx: Context) {
+        appCtx = ctx.applicationContext
         val intent = Intent(ctx, PlayerService::class.java)
         if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent)
         else ctx.startService(intent)
@@ -331,10 +419,17 @@ object Playback {
         Store.registerKnown(tracks)
         index = start.coerceIn(0, tracks.size - 1)
         errorMessage = null
-        exo.shuffleModeEnabled = pendingShuffle
+        recoveringKey = null
+        errorRecoveredKeys.clear()
+        recordedKey = null
+        exo.shuffleModeEnabled = pendingShuffle || Store.defaultShuffle
+        exo.repeatMode = Store.defaultRepeat
+        exo.setPlaybackSpeed(Store.playbackSpeed)
+        exo.volume = 1f
         exo.setMediaItems(tracks.map { mediaItem(it) }, index, 0)
         exo.prepare()
-        exo.play()
+        if (pendingPlay) exo.play() else exo.pause()
+        pendingPlay = false
         Logg.log("Play queue of ${tracks.size}, start $index, shuffle=$pendingShuffle")
         prefetchNext()
         persist()
@@ -348,23 +443,142 @@ object Playback {
         val saved = Store.loadQueue() ?: return
         queue = saved.first
         index = saved.second.coerceIn(0, queue.size - 1)
+        exo.repeatMode = Store.defaultRepeat
+        exo.shuffleModeEnabled = Store.defaultShuffle
+        exo.setPlaybackSpeed(Store.playbackSpeed)
         exo.setMediaItems(queue.map { mediaItem(it) }, index, saved.third)
-        exo.prepare()
-        exo.pause()
-        Logg.log("Restored saved queue of ${queue.size} at $index")
+        // Do not prepare yet: after a restart the saved file id may be dead
+        // and preparing it produced the "dead song" (error, Play did
+        // nothing). Refresh the current track's message first; Play then
+        // prepares with a live file id.
+        Logg.log("Restored saved queue of ${queue.size} at $index (not prepared)")
         service?.updateNotification()
+        current?.let { t ->
+            Td.refreshTrack(t) { fresh ->
+                if (fresh != null && fresh.fileId != t.fileId) {
+                    replaceQueueTrack(index, fresh)
+                    Logg.log("Restored track file id refreshed: ${t.fileId} -> ${fresh.fileId}")
+                } else if (fresh == null) {
+                    markUnavailable(t)
+                }
+                notifyChanged()
+            }
+        }
     }
 
+    private fun replaceQueueTrack(at: Int, fresh: Track) {
+        if (at !in queue.indices) return
+        val copy = queue.toMutableList()
+        copy[at] = fresh
+        queue = copy
+        player?.replaceMediaItem(at, mediaItem(fresh))
+        Store.registerKnown(listOf(fresh))
+    }
+
+    private fun markUnavailable(t: Track) {
+        if (Store.unavailableKeys.add(t.key)) Store.save()
+        Logg.log("Track unavailable: ${t.title} (${t.chatId}/${t.messageId})")
+    }
+
+    fun isUnavailable(t: Track): Boolean = t.key in Store.unavailableKeys
+
+    /**
+     * Play/pause that actually starts playback after a restart or an error:
+     * refreshes the current track from its Telegram message (fresh file id),
+     * rebuilds the item if needed, prepares and plays. If the track is
+     * gone, says so in human words and moves to the next playable track
+     * instead of leaving a dead button.
+     */
     fun toggle() {
-        val exo = player ?: return
-        if (exo.isPlaying) exo.pause()
-        else {
+        val exo = player
+        if (exo == null) {
+            // Service not up yet (fresh process): start it and play once
+            // the saved queue is restored.
+            pendingPlay = true
+            appCtx?.let { ensureService(it) }
+            return
+        }
+        if (exo.isPlaying) {
+            exo.pause()
+            persist()
+            service?.updateNotification()
+            notifyChanged()
+            return
+        }
+        val t = current
+        val needsRecovery = exo.playbackState == Player.STATE_IDLE ||
+            exo.playbackState == Player.STATE_ENDED || errorMessage != null
+        if (t != null && needsRecovery) {
+            recoverAndPlay(t)
+        } else {
             if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
             exo.play()
         }
         persist()
         service?.updateNotification()
         notifyChanged()
+    }
+
+    private fun recoverAndPlay(t: Track) {
+        val exo = player ?: return
+        if (recoveringKey == t.key) return
+        recoveringKey = t.key
+        errorMessage = null
+        val at = index
+        val pos = exo.currentPosition.coerceAtLeast(0)
+        Logg.log("Recovering track before play: ${t.title}")
+        Td.refreshTrack(t) { fresh ->
+            recoveringKey = null
+            val playerNow = player ?: return@refreshTrack
+            if (fresh == null) {
+                markUnavailable(t)
+                skipUnavailable(t)
+                return@refreshTrack
+            }
+            if (Store.unavailableKeys.remove(fresh.key)) Store.save()
+            if (fresh.fileId != t.fileId) replaceQueueTrack(at, fresh)
+            playerNow.seekTo(at, pos)
+            playerNow.prepare()
+            playerNow.play()
+            service?.updateNotification()
+            notifyChanged()
+        }
+    }
+
+    /** Current track is gone: human notice + jump to the next track. */
+    private fun skipUnavailable(t: Track) {
+        noticeMessage = Td.str(R.string.err_track_unavailable_next, t.title)
+        val exo = player
+        val nextIndex = exo?.nextMediaItemIndex ?: C.INDEX_UNSET
+        if (exo != null && nextIndex != C.INDEX_UNSET && queue.getOrNull(nextIndex) != null) {
+            index = nextIndex
+            exo.seekTo(nextIndex, 0)
+            queue.getOrNull(nextIndex)?.let { recoverAndPlay(it) }
+        } else {
+            errorMessage = Td.str(R.string.err_track_unavailable, t.title)
+        }
+        service?.updateNotification()
+        notifyChanged()
+    }
+
+    /** Heart from the notification / lock screen / media controls. */
+    fun toggleFavoriteCurrent() {
+        val t = current ?: return
+        val nowFav = Store.toggleFavorite(t)
+        if (nowFav && Store.cacheMode != "none") Td.download(t.fileId, 0, priority = 16)
+        Logg.log("Favorite via media controls: ${t.title} -> $nowFav")
+        service?.updateNotification()
+        notifyChanged()
+    }
+
+    /** Called by the service when playback really starts: local history. */
+    internal fun onPlayingChanged(playing: Boolean) {
+        if (!playing) return
+        val t = current ?: return
+        val stamp = t.key + "@" + index
+        if (recordedKey == stamp) return
+        recordedKey = stamp
+        Store.recordPlay(t)
     }
 
     fun next() { player?.seekToNextMediaItem(); }
@@ -390,7 +604,7 @@ object Playback {
         return exo.repeatMode
     }
 
-    internal fun onTransition(newIndex: Int) {
+    internal fun onTransition(newIndex: Int, reason: Int = Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
         val previous = current
         index = newIndex
         // Cache policy: a non-favorite track is temporary. Once we move on,
@@ -406,6 +620,13 @@ object Playback {
             }
         }
         errorMessage = null
+        if (sleepAtTrackEnd && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+            previous != null && previous.key != current?.key
+        ) {
+            sleepAtTrackEnd = false
+            player?.pause()
+            Logg.log("Sleep timer (end of track) fired: paused")
+        }
         Logg.log("Now playing: ${current?.title} (${index + 1}/${queue.size})")
         prefetchNext()
         persist()
@@ -425,8 +646,19 @@ object Playback {
     }
 
     internal fun onError(e: PlaybackException) {
-        errorMessage = e.message ?: e.errorCodeName
         Logg.log("Playback error: ${e.errorCodeName} ${e.message}")
+        val t = current
+        if (t != null && recoveringKey != t.key && errorRecoveredKeys.add(t.key)) {
+            // One recovery attempt with a fresh file id before giving up.
+            recoverAndPlay(t)
+            return
+        }
+        if (t != null) {
+            markUnavailable(t)
+            skipUnavailable(t)
+            return
+        }
+        errorMessage = e.message ?: e.errorCodeName
         service?.updateNotification()
         notifyChanged()
     }
@@ -446,6 +678,7 @@ class PlayerService : Service() {
         const val ACTION_PLAY_PAUSE = "ua.tgwave.app.PLAY_PAUSE"
         const val ACTION_NEXT = "ua.tgwave.app.NEXT"
         const val ACTION_PREV = "ua.tgwave.app.PREV"
+        const val ACTION_FAVORITE = "ua.tgwave.app.FAVORITE"
         private const val CHANNEL = "playback"
         private const val NOTIF_ID = 1
     }
@@ -498,7 +731,18 @@ class PlayerService : Service() {
             override fun onPause() { if (Playback.isPlaying) Playback.toggle() }
             override fun onSkipToNext() = Playback.next()
             override fun onSkipToPrevious() = Playback.previous()
-            override fun onSeekTo(pos: Long) = Playback.seekTo(pos)
+            override fun onSeekTo(pos: Long) {
+                Playback.seekTo(pos)
+                updateSessionState()
+            }
+            override fun onSetRating(rating: android.media.Rating) {
+                val t = Playback.current ?: return
+                val wantFav = rating.hasHeart()
+                if (wantFav != Store.isFavorite(t)) Playback.toggleFavoriteCurrent()
+            }
+            override fun onCustomAction(action: String, extras: android.os.Bundle?) {
+                if (action == ACTION_FAVORITE) Playback.toggleFavoriteCurrent()
+            }
             override fun onStop() { if (Playback.isPlaying) Playback.toggle() }
         })
         session.setMediaButtonReceiver(
@@ -508,13 +752,26 @@ class PlayerService : Service() {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
         )
+        session.setRatingType(android.media.Rating.RATING_HEART)
         session.isActive = true
+        // Keep position/duration fresh for the system media controls
+        // (progress bar + seek) and the sleep countdown, without waking
+        // the phone when nothing is playing.
+        val ticker = object : Runnable {
+            override fun run() {
+                if (Playback.isPlaying || Playback.sleepActive) updateNotification()
+                android.os.Handler(android.os.Looper.getMainLooper())
+                    .postDelayed(this, 10_000)
+            }
+        }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(ticker, 10_000)
 
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                Playback.onTransition(exo.currentMediaItemIndex)
+                Playback.onTransition(exo.currentMediaItemIndex, reason)
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                Playback.onPlayingChanged(isPlaying)
                 updateNotification()
                 Playback.notifyChanged()
                 if (!isPlaying) Playback.persist()
@@ -536,6 +793,7 @@ class PlayerService : Service() {
             ACTION_PLAY_PAUSE -> Playback.toggle()
             ACTION_NEXT -> Playback.next()
             ACTION_PREV -> Playback.previous()
+            ACTION_FAVORITE -> Playback.toggleFavoriteCurrent()
             Intent.ACTION_MEDIA_BUTTON -> {
                 @Suppress("DEPRECATION")
                 val event = intent.getParcelableExtra<android.view.KeyEvent>(Intent.EXTRA_KEY_EVENT)
@@ -570,19 +828,94 @@ class PlayerService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+    private var coverCacheKey: String = ""
+    private var coverCacheBmp: Bitmap? = null
+
+    /**
+     * Notification / lock-screen art: the real album cover when Telegram
+     * has one (loaded async, notification refreshes when it arrives),
+     * otherwise a themed wave placeholder in the spirit of the in-app
+     * generated covers — no more plain "sun" disc.
+     */
     private fun coverBitmap(): Bitmap {
-        val bmp = Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val t = Playback.current
+        val key = (t?.key ?: "none") + ":" + Th.accent
+        coverCacheBmp?.let { if (key == coverCacheKey) return it }
+        val size = 512
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
-        canvas.drawColor(Th.bgElevated)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-        paint.color = Th.accent
-        canvas.drawCircle(128f, 104f, 44f, paint)
-        paint.color = Th.waveform
-        val heights = floatArrayOf(30f, 52f, 72f, 52f, 34f)
-        heights.forEachIndexed { i, h ->
-            val x = 52f + i * 34f
-            canvas.drawRoundRect(x, 216f - h, x + 16f, 216f, 8f, 8f, paint)
+        val real = t?.let {
+            Covers.cached(it.thumbFileId, 768) ?: Covers.decodeMini(it.miniThumb)
         }
+        if (t != null && t.thumbFileId != 0 && real == null) {
+            Covers.load(t.thumbFileId, 768) {
+                coverCacheKey = ""
+                updateNotification()
+            }
+        }
+        if (real != null) {
+            val scale = maxOf(size.toFloat() / real.width, size.toFloat() / real.height)
+            val dw = real.width * scale
+            val dh = real.height * scale
+            canvas.drawBitmap(
+                real, null,
+                android.graphics.RectF(
+                    (size - dw) / 2, (size - dh) / 2, (size + dw) / 2, (size + dh) / 2
+                ),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
+        } else {
+            val bg = Paint().apply {
+                shader = android.graphics.LinearGradient(
+                    0f, 0f, size.toFloat(), size.toFloat(),
+                    Th.bgElevated, Th.surfaceVariant, android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), bg)
+            val glow = Paint().apply {
+                shader = android.graphics.RadialGradient(
+                    size * 0.78f, size * 0.2f, size * 0.55f,
+                    android.graphics.Color.argb(
+                        120, android.graphics.Color.red(Th.accent),
+                        android.graphics.Color.green(Th.accent),
+                        android.graphics.Color.blue(Th.accent)
+                    ),
+                    android.graphics.Color.TRANSPARENT, android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), glow)
+            val moon = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Th.waveform }
+            canvas.drawCircle(size * 0.78f, size * 0.2f, size * 0.045f, moon)
+            // Deterministic wave bars, seeded by the track like in-app art.
+            var state = (t?.title?.plus(t.performer) ?: "TGWave").hashCode()
+            fun rnd(): Float {
+                state = state * 1103515245 + 12345
+                return ((state ushr 16) and 0x7FFF) / 32767f
+            }
+            val bars = 28
+            val margin = size * 0.10f
+            val slot = (size - margin * 2) / bars
+            val barW = slot * 0.52f
+            val midY = size * 0.58f
+            val maxBar = size * 0.36f
+            val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = android.graphics.LinearGradient(
+                    0f, midY - maxBar / 2, 0f, midY + maxBar / 2,
+                    Th.waveform, Th.accent, android.graphics.Shader.TileMode.CLAMP
+                )
+            }
+            for (i in 0 until bars) {
+                val env = kotlin.math.sin(i.toFloat() / bars * 3.14159f).toFloat()
+                val hgt = maxBar * (0.18f + 0.82f * env) * (0.35f + 0.65f * rnd())
+                val x = margin + i * slot + (slot - barW) / 2
+                canvas.drawRoundRect(
+                    android.graphics.RectF(x, midY - hgt / 2, x + barW, midY + hgt / 2),
+                    barW / 2, barW / 2, barPaint
+                )
+            }
+        }
+        coverCacheKey = key
+        coverCacheBmp = bmp
         return bmp
     }
 
@@ -602,10 +935,22 @@ class PlayerService : Service() {
             .setContentText(
                 when {
                     Playback.isBuffering -> getString(R.string.buffering)
-                    t != null -> listOf(t.performer, t.sourceTitle)
-                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    t != null -> listOf(
+                        t.performer, t.sourceTitle,
+                        if (Playback.sleepEndsAtMs > 0) getString(
+                            R.string.sleep_remaining, formatMs(Playback.sleepRemainingMs)
+                        ) else if (Playback.sleepAtTrackEnd) {
+                            getString(R.string.sleep_timer) + ": " +
+                                getString(R.string.sleep_end_track)
+                        } else ""
+                    ).filter { it.isNotBlank() }.joinToString(" · ")
                     else -> getString(R.string.tagline)
                 }
+            )
+            .setSubText(
+                if (t != null && t.durationSec > 0) {
+                    formatMs(exo.currentPosition) + " / " + formatDuration(t.durationSec)
+                } else null
             )
             .setContentIntent(contentIntent)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -618,6 +963,12 @@ class PlayerService : Service() {
                 actionIntent(ACTION_PLAY_PAUSE, 2)
             )
             .addAction(android.R.drawable.ic_media_next, getString(R.string.next_track), actionIntent(ACTION_NEXT, 3))
+            .addAction(
+                if (t != null && Store.isFavorite(t)) R.drawable.ic_heart_filled
+                else R.drawable.ic_heart,
+                getString(R.string.favorites),
+                actionIntent(ACTION_FAVORITE, 4)
+            )
             .setStyle(
                 Notification.MediaStyle()
                     .setMediaSession(session.sessionToken)
@@ -650,7 +1001,14 @@ class PlayerService : Service() {
                         PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
                         PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
                 )
-                .setState(state, exo.currentPosition, if (Playback.isPlaying) 1f else 0f)
+                .setState(state, exo.currentPosition, if (Playback.isPlaying) Store.playbackSpeed else 0f)
+                .addCustomAction(
+                    PlaybackState.CustomAction.Builder(
+                        ACTION_FAVORITE, getString(R.string.favorites),
+                        if (t != null && Store.isFavorite(t)) R.drawable.ic_heart_filled
+                        else R.drawable.ic_heart
+                    ).build()
+                )
                 .build()
         )
         if (t != null) {
@@ -659,8 +1017,23 @@ class PlayerService : Service() {
                     .putString(MediaMetadata.METADATA_KEY_TITLE, t.title)
                     .putString(MediaMetadata.METADATA_KEY_ARTIST, t.performer)
                     .putString(MediaMetadata.METADATA_KEY_ALBUM, t.sourceTitle)
-                    .putLong(MediaMetadata.METADATA_KEY_DURATION, t.durationSec * 1000L)
+                    .putLong(
+                        MediaMetadata.METADATA_KEY_DURATION,
+                        if (exo.duration > 0) exo.duration else t.durationSec * 1000L
+                    )
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE, t.title)
+                    .putString(
+                        MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE,
+                        listOf(t.performer, t.sourceTitle)
+                            .filter { it.isNotBlank() }.joinToString(" · ")
+                    )
+                    .putString(MediaMetadata.METADATA_KEY_DISPLAY_DESCRIPTION, t.sourceTitle)
+                    .putRating(
+                        MediaMetadata.METADATA_KEY_RATING,
+                        android.media.Rating.newHeartRating(Store.isFavorite(t))
+                    )
                     .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, coverBitmap())
+                    .putBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON, coverBitmap())
                     .build()
             )
         }
