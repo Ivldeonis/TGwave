@@ -24,7 +24,7 @@
     <warning>#FBBF24</warning>
     <error>#FB7185</error>
     <seekPlayed>#C084FC</seekPlayed>
-    <seekBuffered>#B8A9E8</seekBuffered>
+    <seekBuffered>#D8CCFF</seekBuffered>
     <seekRemaining>#382A6E</seekRemaining>
     <waveform>#F0ABFC</waveform>
     <scrim>#9906041C</scrim>
