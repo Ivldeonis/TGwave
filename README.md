@@ -53,12 +53,27 @@ the app settings. Nothing is locked behind it.
 ## Building the app
 
 Requirements: JDK 17, Android SDK (platform 34, build-tools 34), Kotlin
-compiler, and TDLib built from the official source
-(https://github.com/tdlib/td, `example/android` recipe, arm64-v8a).
-Put the resulting `libtdjni.so` into `app/jniLibs/arm64-v8a/` and the
-generated TDLib Java bindings where `app/build.sh` expects them
-(`TD_SRC`), plus the Media3/AndroidX AARs listed in `app/build.sh`
-into `app/deps/`.
+compiler, and TDLib built from the official source. We do not ship
+`libtdjni.so` in this repository or as a separate release file —
+build it yourself from the official repository:
+
+- Source: https://github.com/tdlib/td at commit
+  `ee3379b451a1abcbaec374481991b5edcb3e412f` (TDLib 1.8.73), the exact
+  version TGWave 0.4 is built and tested with.
+- Recipe: the official `example/android` build (RelWithDebInfo,
+  `-flto -Oz`, static OpenSSL 1.1.1w, `c++_static`), arm64-v8a only,
+  Android API 28. On memory-tight machines thin LTO
+  (`-flto=thin`, `--thinlto-jobs=2`) links where full LTO runs out of
+  RAM; that is the only deviation in our own build, TDLib sources are
+  unmodified.
+- Put the resulting `libtdjni.so` into `app/jniLibs/arm64-v8a/` and
+  point `TD_SRC` in `app/build.sh` at the generated Java bindings
+  (`td/example/android/tdlib/java/org/drinkless/tdlib`, containing
+  `Client.java` and `TdApi.java`). Put the Media3/AndroidX AARs listed
+  in `app/build.sh` into `app/deps/`.
+
+The ready-made APK in a GitHub Release, when published, of course
+contains the library inside it — that is the owner's build.
 
 Telegram API credentials are **not** in this repository. Get your own
 `api_id`/`api_hash` at https://my.telegram.org → *API development
