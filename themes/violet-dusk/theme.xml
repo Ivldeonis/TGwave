@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.violet-dusk</id>
+    <name>Violet Dusk</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <minAppVersion>0.4.0</minAppVersion>
+    <description>Violet Dusk theme for TGWave.</description>
+    <license>CC-BY-4.0</license>
+    <variant>dark</variant>
+  </meta>
+  <colors>
+    <background>#140E2E</background>
+    <backgroundElevated>#1E1544</backgroundElevated>
+    <surface>#281C58</surface>
+    <surfaceVariant>#35247A</surfaceVariant>
+    <outline>#4B379E</outline>
+    <textPrimary>#F1EFFF</textPrimary>
+    <textSecondary>#C4B9EC</textSecondary>
+    <textDisabled>#7E72B8</textDisabled>
+    <accent>#A78BFA</accent>
+    <onAccent>#1E1033</onAccent>
+    <accentSoft>#2E1F5C</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#FB7185</error>
+    <seekPlayed>#A78BFA</seekPlayed>
+    <seekBuffered>#B8A9E8</seekBuffered>
+    <seekRemaining>#3B2D6E</seekRemaining>
+    <waveform>#C4B5FD</waveform>
+    <scrim>#990B0620</scrim>
+  </colors>
+  <animations>
+    <background type="aurora" durationMs="12000" intensity="0.35"/>
+    <waveform type="reactive" sensitivity="0.8" smoothing="0.6"/>
+    <particles type="dust" count="24" speed="0.4" color="token:accent"/>
+    <coverGlow type="breathing" durationMs="3200" intensity="0.5"/>
+    <playButtonRing type="pulse" durationMs="1800" intensity="0.6"/>
+  </animations>
+</theme>

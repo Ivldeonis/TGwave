@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.deep-teal</id>
+    <name>Deep Teal</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <minAppVersion>0.4.0</minAppVersion>
+    <description>Deep Teal theme for TGWave.</description>
+    <license>CC-BY-4.0</license>
+    <variant>dark</variant>
+  </meta>
+  <colors>
+    <background>#06202B</background>
+    <backgroundElevated>#0A2E3D</backgroundElevated>
+    <surface>#0E3A4A</surface>
+    <surfaceVariant>#155263</surfaceVariant>
+    <outline>#1E6B7A</outline>
+    <textPrimary>#E6FFFA</textPrimary>
+    <textSecondary>#A7D8D2</textSecondary>
+    <textDisabled>#5F8A8A</textDisabled>
+    <accent>#2DD4BF</accent>
+    <onAccent>#04211D</onAccent>
+    <accentSoft>#0B3B3A</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#F87171</error>
+    <seekPlayed>#2DD4BF</seekPlayed>
+    <seekBuffered>#7FC8BC</seekBuffered>
+    <seekRemaining>#1C4A55</seekRemaining>
+    <waveform>#5EEAD4</waveform>
+    <scrim>#99031A20</scrim>
+  </colors>
+  <animations>
+    <background type="aurora" durationMs="12000" intensity="0.35"/>
+    <waveform type="reactive" sensitivity="0.8" smoothing="0.6"/>
+    <particles type="dust" count="24" speed="0.4" color="token:accent"/>
+    <coverGlow type="breathing" durationMs="3200" intensity="0.5"/>
+    <playButtonRing type="pulse" durationMs="1800" intensity="0.6"/>
+  </animations>
+</theme>

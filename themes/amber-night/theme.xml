@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.amber-night</id>
+    <name>Amber Night</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <minAppVersion>0.4.0</minAppVersion>
+    <description>Amber Night theme for TGWave.</description>
+    <license>CC-BY-4.0</license>
+    <variant>dark</variant>
+  </meta>
+  <colors>
+    <background>#0B1424</background>
+    <backgroundElevated>#12203A</backgroundElevated>
+    <surface>#16263F</surface>
+    <surfaceVariant>#1E3355</surfaceVariant>
+    <outline>#2A4066</outline>
+    <textPrimary>#EEF2FF</textPrimary>
+    <textSecondary>#A9B7D4</textSecondary>
+    <textDisabled>#5E6E8C</textDisabled>
+    <accent>#F59E0B</accent>
+    <onAccent>#1A1205</onAccent>
+    <accentSoft>#3A2A10</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#F87171</error>
+    <seekPlayed>#F59E0B</seekPlayed>
+    <seekBuffered>#8FA3C4</seekBuffered>
+    <seekRemaining>#33455F</seekRemaining>
+    <waveform>#FBBF24</waveform>
+    <scrim>#99040A16</scrim>
+  </colors>
+  <animations>
+    <background type="gradientDrift" durationMs="12000" intensity="0.35"/>
+    <waveform type="reactive" sensitivity="0.8" smoothing="0.6"/>
+    <particles type="dust" count="24" speed="0.4" color="token:accent"/>
+    <coverGlow type="breathing" durationMs="3200" intensity="0.5"/>
+    <playButtonRing type="pulse" durationMs="1800" intensity="0.6"/>
+  </animations>
+</theme>
