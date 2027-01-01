@@ -1,0 +1,6 @@
+# Your own Telegram API credentials.
+# Get them at https://my.telegram.org -> API development tools,
+# then copy this file to local.properties and fill in the values.
+# local.properties is gitignored and must never be committed.
+telegram.api.id=0
+telegram.api.hash=PUT_YOUR_API_HASH_HERE

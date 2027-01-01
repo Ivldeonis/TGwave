@@ -1,0 +1,7 @@
+local.properties
+src/ua/tgwave/app/Secrets.kt
+*.keystore
+keystore-password.txt
+build/
+*.apk
+*.idsig

@@ -1,0 +1,694 @@
+package ua.tgwave.app
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.view.View
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.sin
+
+/** Vector icons drawn in one style (24dp grid), no text glyphs. */
+enum class Icon {
+    PLAY, PAUSE, NEXT, PREV, SHUFFLE, REPEAT, REPEAT_ONE, HEART, HEART_FILLED,
+    PLUS, PIN, PIN_FILLED, QUEUE, CHEVRON_DOWN, CHEVRON_RIGHT, SEARCH,
+    LAYERS, LIST, CACHE, DOWNLOAD, WAVE, PALETTE, GLOBE, TRASH, CHECK
+}
+
+fun drawIcon(canvas: Canvas, icon: Icon, cx: Float, cy: Float, size: Float, color: Int) {
+    val s = size / 24f
+    canvas.save()
+    canvas.translate(cx - 12f * s, cy - 12f * s)
+    canvas.scale(s, s)
+    val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        this.color = color
+    }
+    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        this.color = color
+    }
+    fun path(block: Path.() -> Unit): Path = Path().apply(block)
+    fun tri(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float) {
+        canvas.drawPath(path { moveTo(x1, y1); lineTo(x2, y2); lineTo(x3, y3); close() }, fill)
+    }
+    fun heart(filled: Boolean) {
+        val p = path {
+            moveTo(12f, 20.2f)
+            cubicTo(5f, 15.5f, 3f, 11.8f, 3f, 8.6f)
+            cubicTo(3f, 5.9f, 5f, 4f, 7.6f, 4f)
+            cubicTo(9.4f, 4f, 11f, 5f, 12f, 6.4f)
+            cubicTo(13f, 5f, 14.6f, 4f, 16.4f, 4f)
+            cubicTo(19f, 4f, 21f, 5.9f, 21f, 8.6f)
+            cubicTo(21f, 11.8f, 19f, 15.5f, 12f, 20.2f)
+            close()
+        }
+        canvas.drawPath(p, if (filled) fill else stroke)
+    }
+    fun pin(filled: Boolean) {
+        val head = path {
+            moveTo(9f, 3f); lineTo(15f, 3f); lineTo(15f, 8f)
+            lineTo(18f, 12f); lineTo(6f, 12f); lineTo(9f, 8f); close()
+        }
+        canvas.drawPath(head, if (filled) fill else stroke)
+        canvas.drawLine(12f, 12f, 12f, 21f, stroke)
+    }
+    when (icon) {
+        Icon.PLAY -> tri(8f, 5f, 19f, 12f, 8f, 19f)
+        Icon.PAUSE -> {
+            canvas.drawRoundRect(RectF(6.5f, 5f, 10f, 19f), 1f, 1f, fill)
+            canvas.drawRoundRect(RectF(14f, 5f, 17.5f, 19f), 1f, 1f, fill)
+        }
+        Icon.NEXT -> { tri(5f, 6f, 14.5f, 12f, 5f, 18f); canvas.drawRoundRect(RectF(16f, 6f, 19f, 18f), 1f, 1f, fill) }
+        Icon.PREV -> { tri(19f, 6f, 9.5f, 12f, 19f, 18f); canvas.drawRoundRect(RectF(5f, 6f, 8f, 18f), 1f, 1f, fill) }
+        Icon.PLUS -> {
+            canvas.drawLine(12f, 5f, 12f, 19f, stroke)
+            canvas.drawLine(5f, 12f, 19f, 12f, stroke)
+        }
+        Icon.CHEVRON_DOWN -> canvas.drawPath(path { moveTo(5f, 9f); lineTo(12f, 16f); lineTo(19f, 9f) }, stroke)
+        Icon.CHEVRON_RIGHT -> canvas.drawPath(path { moveTo(9f, 5f); lineTo(16f, 12f); lineTo(9f, 19f) }, stroke)
+        Icon.HEART -> heart(false)
+        Icon.HEART_FILLED -> heart(true)
+        Icon.PIN -> pin(false)
+        Icon.PIN_FILLED -> pin(true)
+        Icon.SHUFFLE -> {
+            canvas.drawPath(path {
+                moveTo(4f, 6f); lineTo(8f, 6f)
+                cubicTo(14f, 6f, 14f, 18f, 19.5f, 18f)
+            }, stroke)
+            canvas.drawPath(path {
+                moveTo(4f, 18f); lineTo(8f, 18f)
+                cubicTo(10.5f, 18f, 12f, 16.8f, 13.6f, 15f)
+            }, stroke)
+            canvas.drawPath(path {
+                moveTo(13.6f, 9f)
+                cubicTo(15.2f, 7.2f, 16.8f, 6f, 19.5f, 6f)
+            }, stroke)
+            canvas.drawPath(path { moveTo(16.5f, 3f); lineTo(19.8f, 6f); lineTo(16.5f, 9f) }, stroke)
+            canvas.drawPath(path { moveTo(16.5f, 15f); lineTo(19.8f, 18f); lineTo(16.5f, 21f) }, stroke)
+        }
+        Icon.REPEAT, Icon.REPEAT_ONE -> {
+            canvas.drawArc(RectF(5f, 5f, 19f, 19f), -35f, 285f, false, stroke)
+            canvas.drawPath(path { moveTo(15.2f, 2.8f); lineTo(18.6f, 5.6f); lineTo(14.8f, 7.4f) }, stroke)
+            if (icon == Icon.REPEAT_ONE) {
+                val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.color = color
+                    textSize = 9f
+                    typeface = Typeface.DEFAULT_BOLD
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText("1", 12f, 15.2f, tp)
+            }
+        }
+        Icon.QUEUE -> {
+            canvas.drawLine(4f, 6f, 15f, 6f, stroke)
+            canvas.drawLine(4f, 11f, 15f, 11f, stroke)
+            canvas.drawLine(4f, 16f, 10f, 16f, stroke)
+            tri(14f, 14.5f, 20.5f, 18f, 14f, 21.5f)
+        }
+        Icon.SEARCH -> {
+            canvas.drawCircle(10.5f, 10.5f, 6f, stroke)
+            canvas.drawLine(15f, 15f, 20f, 20f, stroke)
+        }
+        Icon.LAYERS -> {
+            canvas.drawPath(path { moveTo(12f, 4f); lineTo(20f, 8.5f); lineTo(12f, 13f); lineTo(4f, 8.5f); close() }, stroke)
+            canvas.drawPath(path { moveTo(4f, 13f); lineTo(12f, 17.5f); lineTo(20f, 13f) }, stroke)
+            canvas.drawPath(path { moveTo(4f, 17.5f); lineTo(12f, 22f); lineTo(20f, 17.5f) }, stroke)
+        }
+        Icon.LIST -> {
+            for (y in floatArrayOf(6f, 12f, 18f)) {
+                canvas.drawCircle(5f, y, 1.4f, fill)
+                canvas.drawLine(9f, y, 20f, y, stroke)
+            }
+        }
+        Icon.CACHE -> {
+            canvas.drawOval(RectF(5f, 4f, 19f, 9f), stroke)
+            canvas.drawPath(path { moveTo(5f, 6.5f); lineTo(5f, 17.5f); cubicTo(5f, 20f, 19f, 20f, 19f, 17.5f); lineTo(19f, 6.5f) }, stroke)
+            canvas.drawPath(path { moveTo(5f, 12f); cubicTo(5f, 14.5f, 19f, 14.5f, 19f, 12f) }, stroke)
+        }
+        Icon.DOWNLOAD -> {
+            canvas.drawLine(12f, 4f, 12f, 15f, stroke)
+            canvas.drawPath(path { moveTo(7f, 10.5f); lineTo(12f, 15.5f); lineTo(17f, 10.5f) }, stroke)
+            canvas.drawPath(path { moveTo(5f, 19f); lineTo(19f, 19f) }, stroke)
+        }
+        Icon.PALETTE -> {
+            canvas.drawCircle(12f, 12f, 8.5f, stroke)
+            canvas.drawCircle(8.5f, 9.5f, 1.5f, fill)
+            canvas.drawCircle(12f, 7.5f, 1.5f, fill)
+            canvas.drawCircle(15.5f, 9.5f, 1.5f, fill)
+            canvas.drawPath(path {
+                moveTo(12f, 20.5f)
+                cubicTo(9f, 20.5f, 8f, 18.5f, 9.5f, 16.5f)
+                cubicTo(10.8f, 14.8f, 13f, 15.2f, 14.5f, 14f)
+            }, stroke)
+        }
+        Icon.GLOBE -> {
+            canvas.drawCircle(12f, 12f, 8.5f, stroke)
+            canvas.drawLine(3.5f, 12f, 20.5f, 12f, stroke)
+            canvas.drawOval(RectF(8f, 3.5f, 16f, 20.5f), stroke)
+        }
+        Icon.TRASH -> {
+            canvas.drawLine(4f, 6.5f, 20f, 6.5f, stroke)
+            canvas.drawPath(path {
+                moveTo(6f, 6.5f); lineTo(7f, 20f); lineTo(17f, 20f); lineTo(18f, 6.5f)
+            }, stroke)
+            canvas.drawPath(path {
+                moveTo(9.5f, 6.5f); lineTo(9.5f, 4f); lineTo(14.5f, 4f); lineTo(14.5f, 6.5f)
+            }, stroke)
+            canvas.drawLine(10f, 10f, 10.4f, 16.5f, stroke)
+            canvas.drawLine(14f, 10f, 13.6f, 16.5f, stroke)
+        }
+        Icon.CHECK -> canvas.drawPath(path {
+            moveTo(4.5f, 12.5f); lineTo(9.5f, 17.5f); lineTo(19.5f, 6.5f)
+        }, stroke)
+        Icon.WAVE -> {
+            val hs = floatArrayOf(5f, 9f, 13f, 17f, 11f, 15f, 7f)
+            hs.forEachIndexed { i, h ->
+                val x = 4.5f + i * 2.6f
+                canvas.drawLine(x, 12f - h / 2, x, 12f + h / 2, stroke)
+            }
+        }
+    }
+    canvas.restore()
+}
+
+/** 48dp touch target icon button with pressed halo. */
+class IconBtn(
+    ctx: Context,
+    var icon: Icon,
+    var iconColor: Int,
+    desc: String,
+    private val iconSizeDp: Int = 24,
+    private val onClick: () -> Unit
+) : View(ctx) {
+    init {
+        contentDescription = desc
+        isClickable = true
+        isFocusable = true
+        minimumWidth = dp(ctx, 48)
+        minimumHeight = dp(ctx, 48)
+        setOnClickListener { onClick() }
+    }
+
+    override fun onMeasure(w: Int, h: Int) {
+        val size = dp(context, 48)
+        setMeasuredDimension(
+            resolveSize(size, w), resolveSize(size, h)
+        )
+    }
+
+    override fun drawableStateChanged() {
+        super.drawableStateChanged()
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        if (isPressed) {
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(46, Color.red(Th.accent), Color.green(Th.accent), Color.blue(Th.accent))
+            }
+            canvas.drawCircle(width / 2f, height / 2f, minOf(width, height) / 2f - dp(context, 2), p)
+        }
+        drawIcon(
+            canvas, icon, width / 2f, height / 2f,
+            dp(context, iconSizeDp).toFloat(), iconColor
+        )
+    }
+}
+
+fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+
+/** Lazy album-cover loading: minithumbnail instantly, real thumbnail from TDLib, cached. */
+object Covers {
+    private val cache = LinkedHashMap<Int, Bitmap>()
+    private val main = Handler(Looper.getMainLooper())
+
+    fun cached(fileId: Int): Bitmap? = synchronized(cache) { cache[fileId] }
+
+    fun load(fileId: Int, cb: (Bitmap) -> Unit) {
+        if (fileId == 0) return
+        cached(fileId)?.let { cb(it); return }
+        if (Td.fileState(fileId) == null) Td.refreshFile(fileId) {}
+        Td.download(fileId, 0, priority = 8)
+        var tries = 0
+        val poll = object : Runnable {
+            override fun run() {
+                cached(fileId)?.let { cb(it); return }
+                val local = Td.fileState(fileId)?.local
+                val path = local?.path
+                if (!path.isNullOrEmpty() && File(path).exists() &&
+                    (local.isDownloadingCompleted || File(path).length() > 0)
+                ) {
+                    Thread {
+                        val bmp = decodeSampled(path, 640)
+                        if (bmp != null) {
+                            synchronized(cache) {
+                                cache[fileId] = bmp
+                                while (cache.size > 40) cache.remove(cache.keys.first())
+                            }
+                            main.post { cb(bmp) }
+                        }
+                    }.start()
+                    return
+                }
+                if (++tries < 60) main.postDelayed(this, 350)
+            }
+        }
+        main.postDelayed(poll, 150)
+    }
+
+    private fun decodeSampled(path: String, maxDim: Int): Bitmap? = try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= maxDim || bounds.outHeight / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun decodeMini(base64: String): Bitmap? {
+        if (base64.isEmpty()) return null
+        return try {
+            val bytes = Base64.decode(base64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+/** Cover/avatar palettes derived from the active theme so skins recolor art too. */
+private fun coverPalettes(): Array<IntArray> = arrayOf(
+    intArrayOf(Th.bgElevated, Th.surfaceVariant, Th.accent),
+    intArrayOf(Th.surface, Th.accentSoft, Th.waveform),
+    intArrayOf(Th.bg, Th.surfaceVariant, Th.waveform),
+    intArrayOf(Th.accentSoft, Th.surface, Th.accent),
+    intArrayOf(Th.bgElevated, Th.outline, Th.waveform)
+)
+
+private fun withAlpha(color: Int, alpha: Int): Int =
+    Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+
+/**
+ * Album cover: real thumbnail when Telegram has one, otherwise a generated
+ * wave artwork, deterministic per track so different tracks look different.
+ */
+class CoverView(
+    ctx: Context,
+    private val seed: String,
+    private val thumbFileId: Int = 0,
+    private val miniThumb: String = "",
+    private val cornerDp: Int = 24
+) : View(ctx) {
+    private var bitmap: Bitmap? = Covers.cached(thumbFileId) ?: Covers.decodeMini(miniThumb)
+    private var alive = true
+
+    init {
+        if (thumbFileId != 0 && Covers.cached(thumbFileId) == null) {
+            Covers.load(thumbFileId) { bmp ->
+                if (alive) {
+                    bitmap = bmp
+                    invalidate()
+                }
+            }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        alive = false
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0 || h <= 0) return
+        val r = dp(context, cornerDp).toFloat().coerceAtMost(minOf(w, h) / 3f)
+        val clip = Path().apply { addRoundRect(RectF(0f, 0f, w, h), r, r, Path.Direction.CW) }
+        canvas.save()
+        canvas.clipPath(clip)
+        val bmp = bitmap
+        if (bmp != null) {
+            val scale = maxOf(w / bmp.width, h / bmp.height)
+            val dw = bmp.width * scale
+            val dh = bmp.height * scale
+            canvas.drawBitmap(
+                bmp, null,
+                RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2),
+                Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            )
+            // Soft bottom shade so the card sits in the dark theme.
+            val shade = Paint().apply {
+                shader = LinearGradient(
+                    0f, h * 0.55f, 0f, h,
+                    Color.TRANSPARENT, withAlpha(Th.bg, 110), Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w, h, shade)
+        } else {
+            drawGenerated(canvas, w, h)
+        }
+        canvas.restore()
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(context, 1).toFloat()
+            color = withAlpha(Th.textSecondary, 70)
+        }
+        canvas.drawRoundRect(RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), r, r, border)
+    }
+
+    private fun drawGenerated(canvas: Canvas, w: Float, h: Float) {
+        val hash = seed.hashCode()
+        val palette = coverPalettes()[abs(hash) % 5]
+        val bg = Paint().apply {
+            shader = LinearGradient(0f, 0f, w, h, palette[0], palette[1], Shader.TileMode.CLAMP)
+        }
+        canvas.drawRect(0f, 0f, w, h, bg)
+        // Warm glow upper right, small moon disc (not a giant sun).
+        val glow = Paint().apply {
+            shader = RadialGradient(
+                w * 0.78f, h * 0.2f, w * 0.55f,
+                withAlpha(Th.accent, 120), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w, h, glow)
+        val moon = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = withAlpha(Th.waveform, 200) }
+        canvas.drawCircle(w * 0.78f, h * 0.2f, minOf(w, h) * 0.055f, moon)
+        // Thin sine waves behind the bars.
+        val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = maxOf(1.5f, w * 0.004f)
+            color = withAlpha(Th.waveform, 70)
+        }
+        for (layer in 0..1) {
+            val p = Path()
+            val baseY = h * (0.62f + layer * 0.1f)
+            val amp = h * (0.05f + layer * 0.025f)
+            val phase = (hash % 628) / 100f + layer * 1.7f
+            var x = 0f
+            while (x <= w) {
+                val y = baseY + sin(x / w * 6.28f * 1.6f + phase).toFloat() * amp
+                if (x == 0f) p.moveTo(x, y) else p.lineTo(x, y)
+                x += w / 48f
+            }
+            canvas.drawPath(p, wavePaint)
+        }
+        // Deterministic equalizer bars, centred like a waveform.
+        val bars = 36
+        val margin = w * 0.09f
+        val slot = (w - margin * 2) / bars
+        val barW = slot * 0.52f
+        val midY = h * 0.58f
+        val maxBar = h * 0.34f
+        var state = hash
+        fun rnd(): Float {
+            state = state * 1103515245 + 12345
+            return ((state ushr 16) and 0x7FFF) / 32767f
+        }
+        val heights = FloatArray(bars) { i ->
+            val env = sin(i.toFloat() / bars * 3.14159f).toFloat()
+            (0.18f + 0.82f * env) * (0.35f + 0.65f * rnd())
+        }
+        // Light smoothing so it reads as a wave, not noise.
+        for (i in 1 until bars - 1) {
+            heights[i] = (heights[i - 1] + heights[i] * 2 + heights[i + 1]) / 4f
+        }
+        val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, midY - maxBar / 2, 0f, midY + maxBar / 2,
+                Th.waveform, palette[2], Shader.TileMode.CLAMP
+            )
+        }
+        for (i in 0 until bars) {
+            val bh = maxBar * heights[i]
+            val x = margin + i * slot + (slot - barW) / 2
+            barPaint.alpha = (150 + 105 * heights[i]).toInt().coerceIn(0, 255)
+            canvas.drawRoundRect(
+                RectF(x, midY - bh / 2, x + barW, midY + bh / 2),
+                barW / 2, barW / 2, barPaint
+            )
+        }
+    }
+}
+
+/** Round source avatar: deterministic gradient + initials. */
+class AvatarView(ctx: Context, private val title: String, private val sizeDp: Int = 50) : View(ctx) {
+    override fun onMeasure(w: Int, h: Int) {
+        val size = dp(context, sizeDp)
+        setMeasuredDimension(resolveSize(size, w), resolveSize(size, h))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val palette = coverPalettes()[abs(title.hashCode()) % 5]
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(0f, 0f, w, h, palette[1], palette[0], Shader.TileMode.CLAMP)
+        }
+        canvas.drawCircle(w / 2, h / 2, minOf(w, h) / 2f, p)
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(context, 1).toFloat()
+            color = withAlpha(Th.accent, 90)
+        }
+        canvas.drawCircle(w / 2, h / 2, minOf(w, h) / 2f - 1f, ring)
+        val initials = title.trim().split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifEmpty { "♪" }
+        val tp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Th.waveform
+            textSize = h * 0.34f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val bounds = Rect()
+        tp.getTextBounds(initials, 0, initials.length, bounds)
+        canvas.drawText(initials, w / 2, h / 2 - bounds.exactCenterY(), tp)
+    }
+}
+
+/** Small TGWave logo mark: rounded square, ink gradient, amber wave. */
+class LogoView(ctx: Context, private val sizeDp: Int = 40) : View(ctx) {
+    override fun onMeasure(w: Int, h: Int) {
+        val size = dp(context, sizeDp)
+        setMeasuredDimension(resolveSize(size, w), resolveSize(size, h))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, w, h,
+                Th.surface, Th.accentSoft, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRoundRect(RectF(0f, 0f, w, h), w * 0.28f, w * 0.28f, p)
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(context, 1).toFloat()
+            color = withAlpha(Th.accent, 120)
+        }
+        canvas.drawRoundRect(RectF(0.5f, 0.5f, w - 0.5f, h - 0.5f), w * 0.28f, w * 0.28f, border)
+        drawIcon(canvas, Icon.WAVE, w / 2, h / 2, w * 0.72f, Th.waveform)
+    }
+}
+
+
+/** Decorative thin wave lines (hero / player footer), static. */
+class WaveStrip(ctx: Context, private val seed: Int = 7) : View(ctx) {
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0 || h <= 0) return
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = maxOf(1.5f, h * 0.03f)
+        }
+        for (layer in 0..2) {
+            paint.color = withAlpha(Th.waveform, 110 - layer * 32)
+            val p = Path()
+            val baseY = h * (0.42f + layer * 0.18f)
+            val amp = h * (0.16f + layer * 0.05f)
+            val phase = seed * 0.7f + layer * 1.9f
+            var x = 0f
+            while (x <= w) {
+                val y = baseY + sin(x / w * 6.28f * 1.4f + phase).toFloat() * amp
+                if (x == 0f) p.moveTo(x, y) else p.lineTo(x, y)
+                x += w / 64f
+            }
+            canvas.drawPath(p, paint)
+        }
+    }
+}
+
+/**
+ * Ambient theme background: themed gradient always; slow gradient drift /
+ * aurora glow only while [animating] is true (player screen visible,
+ * animation setting on, no battery saver). ~30 fps, stops when detached
+ * or hidden, so background/mini-player never pay for it.
+ */
+class AnimatedBackgroundView(ctx: Context) : View(ctx) {
+    var animating: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                if (value) postInvalidateOnAnimation() else invalidate()
+            }
+        }
+    private var startMs = System.currentTimeMillis()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        startMs = System.currentTimeMillis()
+        if (animating) postInvalidateOnAnimation()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0 || h <= 0) return
+        val theme = Themes.current
+        val base = Paint().apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, h,
+                Th.bgElevated, Th.bg, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w, h, base)
+        val intensity = theme.animIntensity.coerceIn(0f, 1f)
+        val t = if (animating && theme.animated) {
+            (System.currentTimeMillis() - startMs) / 1000f
+        } else 0f
+        // Warm accent glow near the top, drifting slowly (aurora = wider sweep).
+        val sweep = if (theme.animType == "aurora") 0.30f else 0.14f
+        val cx = w * (0.72f + sin(t * 0.11f).toFloat() * sweep)
+        val cy = h * (0.10f + sin(t * 0.07f + 1.3f).toFloat() * 0.05f)
+        val glowAlpha = (40 + 90 * intensity).toInt()
+        val glow = Paint().apply {
+            shader = RadialGradient(
+                cx, cy, w * 0.85f,
+                withAlpha(Th.accent, glowAlpha), Color.TRANSPARENT, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawRect(0f, 0f, w, h, glow)
+        if (theme.animType == "aurora") {
+            val cx2 = w * (0.18f + sin(t * 0.09f + 2.6f).toFloat() * 0.18f)
+            val glow2 = Paint().apply {
+                shader = RadialGradient(
+                    cx2, h * 0.32f, w * 0.7f,
+                    withAlpha(Th.waveform, (glowAlpha * 0.55f).toInt()),
+                    Color.TRANSPARENT, Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w, h, glow2)
+        }
+        // Dust particles drifting up (prototype), only while animating.
+        if (animating && theme.animated) {
+            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Th.waveform }
+            for (i in 0 until 26) {
+                val seedX = ((i * 137) % 100) / 100f
+                val speed = 0.008f + (i % 5) * 0.003f
+                val yFrac = 1f - ((t * speed + (i * 61 % 100) / 100f) % 1f)
+                val x = w * (seedX + sin(t * 0.3f + i).toFloat() * 0.012f)
+                dot.alpha = (28 + 70 * intensity * (0.4f + 0.6f * yFrac)).toInt()
+                canvas.drawCircle(x, h * yFrac, dp(context, 1).toFloat() + (i % 3), dot)
+            }
+        }
+        if (animating && theme.animated && isShown) {
+            postInvalidateDelayed(33)
+        }
+    }
+}
+
+/**
+ * Reactive waveform on the player, as in the animated-theme prototype:
+ * bars dance to the real RMS level of our own playback pipeline
+ * ([AudioLevel], tapped inside ExoPlayer — no microphone, no permission),
+ * with a travelling phase so it is visibly alive. Paused/reduced/off
+ * settles into a soft static wave, never a dead row of sticks.
+ * Animates only while attached and visible (~30 fps).
+ */
+class ReactiveWaveView(ctx: Context) : View(ctx) {
+    var waveEnabled: Boolean = true
+        set(value) {
+            field = value
+            invalidate()
+        }
+    private var smoothed = 0f
+    private val barLevels = FloatArray(42)
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        postInvalidateOnAnimation()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0 || h <= 0) return
+        val playing = Playback.isPlaying
+        val nowMs = System.currentTimeMillis()
+        val fresh = nowMs - AudioLevel.updatedAtMs < 700
+        // Real level when the pipeline reports it; gentle synthetic breathing
+        // only as fallback before the first buffers arrive.
+        val target = when {
+            !playing || !waveEnabled -> 0f
+            fresh -> (AudioLevel.rms * 2.6f).coerceIn(0.06f, 1f)
+            else -> 0.35f + 0.2f * sin(nowMs / 420.0).toFloat()
+        }
+        smoothed += (target - smoothed) * if (target > smoothed) 0.55f else 0.16f
+        val t = nowMs / 1000f
+        val bars = barLevels.size
+        val margin = w * 0.04f
+        val slot = (w - margin * 2) / bars
+        val barW = slot * 0.52f
+        val midY = h / 2f
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = LinearGradient(
+                0f, 0f, 0f, h, Th.waveform, Th.accent, Shader.TileMode.CLAMP
+            )
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in 0 until bars) {
+            val env = sin(i.toFloat() / bars * 3.14159f).toFloat()
+            val dance = 0.45f + 0.55f * abs(sin(t * 3.1f + i * 0.62f)).toFloat() *
+                (0.6f + 0.4f * abs(sin(t * 5.3f + i * 1.31f)).toFloat())
+            val level = if (playing && waveEnabled) {
+                (0.10f + 0.90f * smoothed * env * dance).coerceIn(0.05f, 1f)
+            } else {
+                // Settled wave: soft envelope, low alpha — a resting state.
+                0.14f + 0.20f * env
+            }
+            // Per-bar smoothing: neighbours lag, wave travels.
+            barLevels[i] += (level - barLevels[i]) * 0.45f
+            val bh = (h * barLevels[i]).coerceAtLeast(dp(context, 3).toFloat())
+            val x = margin + i * slot + slot / 2
+            paint.alpha = if (playing && waveEnabled) 240 else 130
+            paint.strokeWidth = barW
+            canvas.drawLine(x, midY - bh / 2, x, midY + bh / 2, paint)
+        }
+        if (waveEnabled && isShown) postInvalidateDelayed(33)
+    }
+}

@@ -1,0 +1,10 @@
+local.properties
+app/local.properties
+app/src/ua/tgwave/app/Secrets.kt
+*.keystore
+keystore-password.txt
+app/build/
+*.apk
+*.idsig
+app/jniLibs/
+app/deps/

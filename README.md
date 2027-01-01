@@ -14,9 +14,9 @@ managed cache, background playback, favorites and your own playlists.
 
 ## Status
 
-In development. This repository currently hosts the **theme catalog**
-and theme documentation; the app itself is being tested and has no
-public release yet.
+In development and being tested on a real phone. This repository hosts
+the **app source code**, the **theme catalog** and theme documentation.
+No public app release yet.
 
 ## Themes
 
@@ -49,3 +49,33 @@ public release yet.
 
 If TGWave is useful to you, a small crypto donation option lives in
 the app settings. Nothing is locked behind it.
+
+## Building the app
+
+Requirements: JDK 17, Android SDK (platform 34, build-tools 34), Kotlin
+compiler, and TDLib built from the official source
+(https://github.com/tdlib/td, `example/android` recipe, arm64-v8a).
+Put the resulting `libtdjni.so` into `app/jniLibs/arm64-v8a/` and the
+generated TDLib Java bindings where `app/build.sh` expects them
+(`TD_SRC`), plus the Media3/AndroidX AARs listed in `app/build.sh`
+into `app/deps/`.
+
+Telegram API credentials are **not** in this repository. Get your own
+`api_id`/`api_hash` at https://my.telegram.org → *API development
+tools*, then:
+
+```bash
+cd app
+cp local.properties.example local.properties
+# edit local.properties: telegram.api.id / telegram.api.hash
+bash build.sh
+```
+
+`local.properties` is gitignored; `build.sh` generates `Secrets.kt`
+from it and fails with a hint if credentials are missing. Never commit
+your `api_id`/`api_hash`, keystore or passwords.
+
+## For AI agents
+
+See `AGENTS.md`: install the release APK when one exists, never ask
+the person for their Telegram login code or password.
