@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.forest-fireflies</id>
+    <name>Forest Fireflies</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>A moonlit forest full of fireflies.</description>
+  </meta>
+  <colors>
+    <background>#061A16</background>
+    <backgroundElevated>#0B2A22</backgroundElevated>
+    <surface>#103A2E</surface>
+    <surfaceVariant>#174D3B</surfaceVariant>
+    <outline>#256B50</outline>
+    <textPrimary>#F2FFF5</textPrimary>
+    <textSecondary>#BEE3C8</textSecondary>
+    <textDisabled>#7FA68C</textDisabled>
+    <accent>#FACC15</accent>
+    <onAccent>#2A2103</onAccent>
+    <accentSoft>#3D3410</accentSoft>
+    <success>#4ADE80</success>
+    <warning>#FDE047</warning>
+    <error>#F87171</error>
+    <seekPlayed>#FACC15</seekPlayed>
+    <seekBuffered>#9FD8AE</seekBuffered>
+    <seekRemaining>#1E4D38</seekRemaining>
+    <waveform>#FDE68A</waveform>
+    <scrim>#99030F0C</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.42"/>
+  </assets>
+  <animations>
+    <background type="aurora" durationMs="14000" intensity="0.6"/>
+    <particles type="fireflies" count="72" speed="0.38"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

@@ -67,7 +67,7 @@ object Th {
 
 class MainActivity : Activity() {
 
-    private enum class Screen { LANGUAGE, AUTH, SOURCES, ROOMS, TRACKS, PLAYLISTS, PLAYLIST_TRACKS, CACHE, SETTINGS, PLAYER }
+    private enum class Screen { LANGUAGE, AUTH, SOURCES, ROOMS, TRACKS, PLAYLISTS, PLAYLIST_TRACKS, CACHE, SETTINGS, ADD_SOURCES, PLAYER }
 
     private var screen = Screen.AUTH
     private var tab = Screen.SOURCES
@@ -188,7 +188,7 @@ class MainActivity : Activity() {
             // Debounced in Td; update only the list, never rebuild the screen
             // (keeps search focus and scroll position during sync).
             val act = currentActivity ?: return@add
-            act.runOnUiThread { if (act.screen == Screen.SOURCES) act.refreshSources() }
+            act.runOnUiThread { if (act.screen == Screen.ADD_SOURCES) act.refreshSources() }
         }
         Playback.listeners.add {
             val act = currentActivity ?: return@add
@@ -247,6 +247,8 @@ class MainActivity : Activity() {
         ticker = object : Runnable {
             override fun run() {
                 if (screen == Screen.PLAYER) updatePlayerProgress()
+                bgView.playerMode = screen == Screen.PLAYER
+                bgView.reducedMode = Store.themeAnimation == "reduced"
                 bgView.animating = screen == Screen.PLAYER && ambientAllowed()
                 renderMiniPlayer()
                 handler.postDelayed(this, 1000)
@@ -347,7 +349,9 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
-        bgView.animating = screen == Screen.PLAYER && ambientAllowed()
+        bgView.playerMode = screen == Screen.PLAYER
+                bgView.reducedMode = Store.themeAnimation == "reduced"
+                bgView.animating = screen == Screen.PLAYER && ambientAllowed()
         renderContent()
         renderMiniPlayer()
         renderTabs()
@@ -512,7 +516,8 @@ class MainActivity : Activity() {
         val view = when (screen) {
             Screen.LANGUAGE -> languageView()
             Screen.AUTH -> authView()
-            Screen.SOURCES -> sourcesView()
+            Screen.SOURCES -> homeView()
+            Screen.ADD_SOURCES -> addSourcesView()
             Screen.ROOMS -> roomsView()
             Screen.TRACKS -> tracksView()
             Screen.PLAYLISTS -> playlistsView()
@@ -706,10 +711,15 @@ class MainActivity : Activity() {
     }
 
     /** Pinned sources visible under the current filter/search, in pin order. */
-    private fun pinnedVisible(): List<Source> = Store.pinned
+    private fun pinnedVisible(
+        query: String = sourceQuery, applyKindFilter: Boolean = true
+    ): List<Source> = Store.pinned
         .filter { it.title.isNotBlank() }
         .map { it.toSource() }
-        .filter { kindMatches(it) && (sourceQuery.isEmpty() || it.title.contains(sourceQuery, true)) }
+        .filter {
+            (!applyKindFilter || kindMatches(it)) &&
+                (query.isEmpty() || it.title.contains(query, true))
+        }
 
     private fun filteredSources(): List<Source> {
         val shownPinned = pinnedVisible().map { it.key }.toSet()
@@ -917,7 +927,15 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun sourcesView(): View {
+
+    private var homeQuery = ""
+
+    /**
+     * Home (v0.4.1): only pinned places where music comes from.
+     * All chats/groups/bots live in Settings -> Add sources; home never
+     * waits for the full chat list, pinned snapshots show instantly.
+     */
+    private fun homeView(): View {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), 0)
@@ -935,8 +953,88 @@ class MainActivity : Activity() {
             showTab(Screen.SETTINGS)
         })
         col.addView(titleRow)
-        // v0.4: home is decluttered — no hero card, no "continue" duplicate
-        // of the mini-player. Pinned places and sources are the home screen.
+
+        val pinned = pinnedVisible(homeQuery, applyKindFilter = false)
+        if (Store.pinned.isNotEmpty()) {
+            val search = input(R.string.search_pinned, InputType.TYPE_CLASS_TEXT)
+            search.setText(homeQuery)
+            search.setSelection(homeQuery.length)
+            search.addTextChangedListener(object : android.text.TextWatcher {
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    val q = e?.toString() ?: ""
+                    if (q != homeQuery) {
+                        homeQuery = q
+                        handler.postDelayed({
+                            if (screen == Screen.SOURCES && homeQuery == q) renderContent()
+                        }, 300)
+                    }
+                }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+            col.addView(search, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(12); bottomMargin = dp(10)
+            })
+            col.addView(text(
+                getString(R.string.pinned) + " · " + pinned.size,
+                14f, Th.textPrimary, true
+            ).apply { setPadding(dp(2), 0, 0, dp(8)) })
+        }
+
+        if (pinned.isEmpty()) {
+            val empty = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(18), dp(36), dp(18), dp(18))
+            }
+            empty.addView(text(
+                getString(R.string.home_empty_title), 18f, Th.textPrimary, true
+            ).apply { gravity = Gravity.CENTER })
+            empty.addView(text(
+                getString(R.string.home_empty_body), 13f, Th.textSecondary
+            ).apply {
+                gravity = Gravity.CENTER
+                setPadding(0, dp(8), 0, dp(18))
+            })
+            empty.addView(primaryButton(getString(R.string.add_sources)) {
+                tab = Screen.SETTINGS
+                screen = Screen.ADD_SOURCES
+                render()
+            }, LinearLayout.LayoutParams(-1, -2))
+            col.addView(empty)
+        } else {
+            val list = ListView(this).apply {
+                adapter = SourceAdapter(pinned)
+                divider = null
+                dividerHeight = dp(8)
+                setBackgroundColor(Color.TRANSPARENT)
+                isVerticalScrollBarEnabled = true
+                clipToPadding = false
+                setPadding(0, 0, 0, dp(10))
+            }
+            col.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        return col
+    }
+
+    private fun addSourcesView(): View {
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), 0)
+            setBackgroundColor(Color.TRANSPARENT)
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(iconButton(Icon.CHEVRON_RIGHT, Th.textPrimary, R.string.back, 26) {
+            showTab(Screen.SETTINGS)
+        }.apply { rotation = 180f })
+        val headTitles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        headTitles.addView(text(getString(R.string.add_sources), 22f, Th.textPrimary, true))
+        headTitles.addView(text(getString(R.string.add_sources_body), 12f, Th.textSecondary))
+        titleRow.addView(headTitles, LinearLayout.LayoutParams(0, -2, 1f))
+        col.addView(titleRow)
         continueSection = null
         val search = input(R.string.search_sources, InputType.TYPE_CLASS_TEXT)
         search.setText(sourceQuery)
@@ -1121,13 +1219,13 @@ class MainActivity : Activity() {
         )
         pinBtn.setOnClickListener {
             togglePinWithFeedback(source)
-            if (screen == Screen.SOURCES) refreshSources() else renderContent()
+            if (screen == Screen.ADD_SOURCES) refreshSources() else renderContent()
         }
         pinBtn.invalidate()
         row.setOnClickListener { openSource(source) }
         row.setOnLongClickListener {
             togglePinWithFeedback(source)
-            if (screen == Screen.SOURCES) refreshSources() else renderContent()
+            if (screen == Screen.ADD_SOURCES) refreshSources() else renderContent()
             true
         }
     }
@@ -1285,7 +1383,7 @@ class MainActivity : Activity() {
     }
 
     private fun tracksView(): View {
-        val source = currentSource ?: return sourcesView()
+        val source = currentSource ?: return homeView()
         val (scroll, col) = scrollColumn()
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -1740,6 +1838,13 @@ class MainActivity : Activity() {
         val (scroll, col) = scrollColumn()
         col.addView(text(getString(R.string.settings_title), 26f, Th.textPrimary, true)
             .apply { setPadding(0, 0, 0, dp(6)) })
+        col.addView(text(getString(R.string.add_sources_body), 13f, Th.textSecondary)
+            .apply { setPadding(0, 0, 0, dp(10)) })
+        col.addView(primaryButton(getString(R.string.add_sources)) {
+            tab = Screen.SETTINGS
+            screen = Screen.ADD_SOURCES
+            render()
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         col.addView(text(getString(R.string.language), 16f, Th.textPrimary, true)
             .apply { setPadding(0, dp(24), 0, dp(8)) })
         val langRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -1962,7 +2067,7 @@ class MainActivity : Activity() {
                                 is ThemeCatalog.Result.Ok -> catalogEntries = result.entries
                                 is ThemeCatalog.Result.Err -> catalogError = result.message
                             }
-                            if (screen == Screen.CACHE) renderContent()
+                            if (screen == Screen.SETTINGS) renderContent()
                         }
                     }.start()
                 }, LinearLayout.LayoutParams(-2, -2))
@@ -2032,7 +2137,8 @@ class MainActivity : Activity() {
         val meta = listOf(
             entry.author, entry.version,
             if (entry.sizeBytes > 0) formatBytes(entry.sizeBytes) else "",
-            if (entry.animated) getString(R.string.theme_animated) else ""
+            if (entry.animated) getString(R.string.theme_animated) else "",
+            entry.particleType
         ).filter { it.isNotBlank() }.joinToString(" · ")
         card.addView(text(meta, 10f, mockDef.color("textSecondary")).apply {
             maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
@@ -2085,6 +2191,7 @@ class MainActivity : Activity() {
                         .setMessage(getString(R.string.delete_theme, def.name))
                         .setPositiveButton(R.string.delete) { _, _ ->
                             Store.importedThemes.removeAll { it.id == def.id }
+                            Store.deleteThemeBackground(def.id)
                             if (Store.themeId == def.id) {
                                 Store.themeId = Themes.builtins[0].id
                                 Themes.apply(Themes.builtins[0])
@@ -2289,7 +2396,7 @@ class MainActivity : Activity() {
     private var userSeeking = false
 
     private fun playerView(): View {
-        val t = Playback.current ?: return sourcesView()
+        val t = Playback.current ?: return homeView()
         // One screen, no scroll (v0.4): header always visible, cover adapts
         // to display height, bottom bar/mini-player are hidden here.
         val col = LinearLayout(this).apply {

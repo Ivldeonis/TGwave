@@ -24,14 +24,23 @@ No public app release yet.
   (Settings → Appearance → Theme catalog). Each entry is
   hash-verified (SHA-256) before install and validated like a manual
   theme import.
-- `themes/<theme-id>/theme.xml` — theme packs (colors + animation),
-  with `LICENSE.txt` and a token-generated `preview.svg`.
-- Theme zip packs are distributed as GitHub Release assets
-  (`themes-2027.01.01`) with `SHA256SUMS`.
+- The catalog contains only downloadable themes that are **not**
+  built into the app; the six built-in themes ship inside the APK and
+  are not duplicated here.
+- `themes/<theme-id>/theme.xml` — catalog theme definitions (colors,
+  background-art declaration, particle animation), with `LICENSE.txt`
+  and a `preview.svg`. Full zip packs with background art are
+  distributed as GitHub Release assets (`themes-2027.01.02`) with
+  `SHA256SUMS`; the repository `theme.xml` is a hash-verified fallback
+  install without the background picture.
+- Catalog themes: Winter Snowfall (snow), Sakura Spring (petals),
+  Autumn Leaves (leaves), Neon Rain (rain), Ocean Depth (bubbles),
+  Forest Fireflies (fireflies), Nebula Stars (stars) and
+  Desert Sunset (embers).
 - `docs/THEME-AUTHORING.md` — how to create a theme: colors, buttons,
   XML, icons, fonts, animation, the GitHub catalog, widgets.
 - `tools/validate_theme.py` — validate a theme folder or zip before
-  publishing: `python3 tools/validate_theme.py themes/amber-night`
+  publishing: `python3 tools/validate_theme.py themes/winter-snowfall`
 
 ## Planned features
 
@@ -59,7 +68,7 @@ build it yourself from the official repository:
 
 - Source: https://github.com/tdlib/td at commit
   `ee3379b451a1abcbaec374481991b5edcb3e412f` (TDLib 1.8.73), the exact
-  version TGWave 0.4 is built and tested with.
+  version TGWave 0.5 is built and tested with.
 - Recipe: the official `example/android` build (RelWithDebInfo,
   `-flto -Oz`, static OpenSSL 1.1.1w, `c++_static`), arm64-v8a only,
   Android API 28. On memory-tight machines thin LTO

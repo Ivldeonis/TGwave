@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.ocean-depth</id>
+    <name>Ocean Depth</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>Sun rays, bubbles and quiet blue depth.</description>
+  </meta>
+  <colors>
+    <background>#032638</background>
+    <backgroundElevated>#06344C</backgroundElevated>
+    <surface>#0A4664</surface>
+    <surfaceVariant>#0F5C7D</surfaceVariant>
+    <outline>#1B7A99</outline>
+    <textPrimary>#ECFEFF</textPrimary>
+    <textSecondary>#B5DFEA</textSecondary>
+    <textDisabled>#74A6B5</textDisabled>
+    <accent>#22D3EE</accent>
+    <onAccent>#03252E</onAccent>
+    <accentSoft>#0A3D4D</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#FB7185</error>
+    <seekPlayed>#22D3EE</seekPlayed>
+    <seekBuffered>#8FD3E8</seekBuffered>
+    <seekRemaining>#17536E</seekRemaining>
+    <waveform>#A5F3FC</waveform>
+    <scrim>#9902172A</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.42"/>
+  </assets>
+  <animations>
+    <background type="aurora" durationMs="14000" intensity="0.55"/>
+    <particles type="bubbles" count="62" speed="0.42"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

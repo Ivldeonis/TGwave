@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.winter-snowfall</id>
+    <name>Winter Snowfall</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>A quiet winter cabin under falling snow.</description>
+  </meta>
+  <colors>
+    <background>#0A1830</background>
+    <backgroundElevated>#122747</backgroundElevated>
+    <surface>#18345C</surface>
+    <surfaceVariant>#22466F</surfaceVariant>
+    <outline>#355C86</outline>
+    <textPrimary>#F2F7FF</textPrimary>
+    <textSecondary>#C2D5EE</textSecondary>
+    <textDisabled>#7E96B5</textDisabled>
+    <accent>#F6C453</accent>
+    <onAccent>#241703</onAccent>
+    <accentSoft>#3B2E12</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#F87171</error>
+    <seekPlayed>#F6C453</seekPlayed>
+    <seekBuffered>#A9C6E8</seekBuffered>
+    <seekRemaining>#2A4668</seekRemaining>
+    <waveform>#DCEEFF</waveform>
+    <scrim>#99050D1C</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.42"/>
+  </assets>
+  <animations>
+    <background type="aurora" durationMs="14000" intensity="0.55"/>
+    <particles type="snow" count="110" speed="0.45"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

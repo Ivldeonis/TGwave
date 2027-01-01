@@ -18,6 +18,11 @@
     <string name="tab_cache">Pamięć</string>
     <string name="tab_settings">Ustawienia</string>
     <string name="settings_title">Ustawienia</string>
+    <string name="home_empty_body">Dodaj grupę, pokój, kanał, bota lub czat w Ustawieniach, a pojawi się tutaj, na ekranie głównym.</string>
+    <string name="home_empty_title">Brak przypiętych miejsc</string>
+    <string name="search_pinned">Szukaj przypiętych</string>
+    <string name="add_sources_body">Przypnij miejsca, z których gra muzyka — na ekranie głównym widać tylko przypięte.</string>
+    <string name="add_sources">Dodaj źródła</string>
     <string name="search_sources">Szukaj źródeł</string>
     <string name="search_tracks">Szukaj utworów</string>
     <string name="filter_all">Wszystkie</string>
@@ -150,8 +155,8 @@
     <string name="cache_freed">Zwolniono %1$s</string>
     <string name="cache_favorites_size">Ulubione offline: %1$s</string>
     <string name="cache_temp_size">Tymczasowe: %1$s</string>
-    <string name="sources_visibility">Źródła na stronie głównej</string>
-    <string name="sources_visibility_body">Wybierz, co pokazuje strona główna. Przypięte miejsca są zawsze widoczne. Wyszukiwanie obejmuje widoczne i przypięte.</string>
+    <string name="sources_visibility">Źródła na liście dodawania</string>
+    <string name="sources_visibility_body">Wybierz, co pokazuje lista Dodaj źródła. Przypięte miejsca zawsze są na ekranie głównym.</string>
     <string name="sources_folders">Foldery Telegrama</string>
     <string name="sources_folders_body">Jeśli dowolny folder jest włączony, strona główna pokazuje tylko źródła z tych folderów (przypięte zawsze).</string>
     <string name="sources_folders_none">Brak folderów Telegrama lub jeszcze się nie wczytały. Wybór folderów pojawi się tutaj.</string>

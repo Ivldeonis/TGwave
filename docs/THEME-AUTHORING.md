@@ -344,10 +344,14 @@ layouts, and pretending otherwise would be dishonest.
 </assets>
 ```
 
-- `dim` (0–0.8) darkens or lightens art under text; the app also checks
-  contrast of `textPrimary` against the dimmed average color and warns.
-- Art is center-cropped to the screen. Keep the middle calm: lists and the
-  mini player sit on top of it.
+- `dim` (0–0.85) darkens art under text with a gradient scrim. Outside
+  the player screen the app dims a little more, so lists stay readable.
+- Art is center-cropped to the screen and decoded sampled to screen size.
+  Keep the middle calm: lists and the mini player sit on top of it.
+- `assets/background.webp` must be a real WebP, at most 2048x2048 and
+  2 MB. A broken or missing file falls back to the themed gradient.
+  Only the full zip pack carries background art; a theme.xml-only catalog
+  fallback install keeps colors and particles without the picture.
 - The cover placeholder replaces the generated wave/moon art when a track
   has no artwork. Square, at least 512x512.
 
@@ -485,7 +489,7 @@ Available effects:
 |---|---|---|
 | `background` | `gradientDrift`, `aurora`, `none` | Background gradient slowly shifts hue/angle; aurora adds soft moving light bands |
 | `waveform` | `reactive`, `idle`, `none` | Bars react to the music level; idle is a gentle sine when paused |
-| `particles` | `dust`, `notes`, `stars`, `none` | Slow floating particles over the background, under content |
+| `particles` | `dust`, `notes`, `stars`, `snow`, `petals`, `leaves`, `rain`, `bubbles`, `fireflies`, `embers`, `none` | Declarative particles over the background art, under content: snow falls and sways, petals/leaves tumble, rain streaks, bubbles/fireflies/embers rise, stars twinkle |
 | `coverGlow` | `breathing`, `reactive`, `none` | Glow behind the cover art |
 | `playButtonRing` | `pulse`, `none` | Ring expanding from the play button while playing |
 | `seekThumb` | `glow`, `none` | Soft glow on the seek thumb while dragging |
@@ -497,7 +501,7 @@ Parameters and hard limits (the app clamps, the validator reports):
 - `durationMs`: 120–20000. Ambient loops (background, glow, particles)
   should be slow: 3 s and longer. Fast loops look cheap and cost battery.
 - `intensity`: 0–1. Above 0.8 the validator warns.
-- `particles count`: at most 40. `speed`: 0.1–1.
+- `particles count`: at most 140 for `snow`/`rain`/`stars`, 80 for other types. `speed`: 0.1–1.
 - `waveform sensitivity` and `smoothing`: 0–1.
 - Nothing may flash more than 3 times per second (photosensitivity rule);
   pulse effects are fades, never strobes.
@@ -518,8 +522,8 @@ How the app runs animation, so themes stay cheap on mid-range phones
   decoded audio), not the microphone. No extra permission, nothing recorded.
 - A settings toggle "Theme animation" (on / reduced / off) and the system
   animator-duration scale are always respected. Reduced keeps transitions
-  and the reactive waveform, drops particles, drift and pulse. Off is fully
-  static. A theme cannot override the user's choice.
+  and the reactive waveform, shows background art with only a sparse static
+  particle field, and drops drift and pulse. Off keeps art + gradient only. A theme cannot override the user's choice.
 - Battery saver mode forces reduced. Themes must still look complete with
   animation off: the static frame is the design, motion is the garnish.
 
@@ -562,8 +566,8 @@ Each theme folder is zipped by CI into a release asset
       "animated": true,
       "license": "CC-BY-4.0",
       "tags": ["dark", "amber", "waveform"],
-      "previewUrl": "https://raw.githubusercontent.com/Ivldeonis/TGwave/main/themes/amber-night/preview.png",
-      "downloadUrl": "https://github.com/Ivldeonis/TGwave/releases/download/themes-2027.01.01/amber-night-1.0.0.zip",
+      "previewUrl": "https://raw.githubusercontent.com/OWNER/REPO/main/themes/amber-night/preview.png",
+      "downloadUrl": "https://github.com/OWNER/REPO/releases/download/themes-v1/amber-night-1.0.0.zip",
       "sha256": "<hex sha-256 of the zip>",
       "sizeBytes": 123456
     }

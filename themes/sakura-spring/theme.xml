@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.sakura-spring</id>
+    <name>Sakura Spring</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>Cherry blossom petals drifting at dawn.</description>
+  </meta>
+  <colors>
+    <background>#2B213F</background>
+    <backgroundElevated>#3B2B52</backgroundElevated>
+    <surface>#4A3564</surface>
+    <surfaceVariant>#5D437A</surfaceVariant>
+    <outline>#7B5A96</outline>
+    <textPrimary>#FFF5F8</textPrimary>
+    <textSecondary>#E8C9D8</textSecondary>
+    <textDisabled>#A98BA0</textDisabled>
+    <accent>#FF8FAB</accent>
+    <onAccent>#33101D</onAccent>
+    <accentSoft>#5C2B3D</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#FB7185</error>
+    <seekPlayed>#FF8FAB</seekPlayed>
+    <seekBuffered>#E7B7CC</seekBuffered>
+    <seekRemaining>#5A446E</seekRemaining>
+    <waveform>#FFC2D4</waveform>
+    <scrim>#99170E24</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.46"/>
+  </assets>
+  <animations>
+    <background type="aurora" durationMs="14000" intensity="0.55"/>
+    <particles type="petals" count="64" speed="0.42"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

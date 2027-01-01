@@ -553,10 +553,14 @@ class WaveStrip(ctx: Context, private val seed: Int = 7) : View(ctx) {
 }
 
 /**
- * Ambient theme background: themed gradient always; slow gradient drift /
- * aurora glow only while [animating] is true (player screen visible,
- * animation setting on, no battery saver). ~30 fps, stops when detached
- * or hidden, so background/mini-player never pay for it.
+ * Ambient theme background: themed gradient always, optional theme-pack
+ * background art (assets/background.webp) center-cropped under a dim/scrim
+ * for readability, slow gradient drift / aurora and declarative particles
+ * (snow, petals, leaves, rain, bubbles, fireflies, stars, embers, dust)
+ * only while [animating] is true (player screen visible, animation setting
+ * on, no battery saver). ~30 fps, stops when detached or hidden, so
+ * background/mini-player never pay for it. Reduced mode keeps the art and
+ * a sparse static particle field; off keeps only art + gradient.
  */
 class AnimatedBackgroundView(ctx: Context) : View(ctx) {
     var animating: Boolean = false
@@ -566,13 +570,57 @@ class AnimatedBackgroundView(ctx: Context) : View(ctx) {
                 if (value) postInvalidateOnAnimation() else invalidate()
             }
         }
+    var playerMode: Boolean = false
+        set(value) { if (field != value) { field = value; invalidate() } }
+    var reducedMode: Boolean = false
+        set(value) { if (field != value) { field = value; invalidate() } }
     private var startMs = System.currentTimeMillis()
+    private var bgBitmap: Bitmap? = null
+    private var bgKey: String = ""
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         startMs = System.currentTimeMillis()
         if (animating) postInvalidateOnAnimation()
     }
+
+    override fun onDetachedFromWindow() {
+        bgBitmap?.recycle(); bgBitmap = null; bgKey = ""
+        super.onDetachedFromWindow()
+    }
+
+    /** Decode theme art sampled to roughly screen size; null = gradient. */
+    private fun themeBitmap(): Bitmap? {
+        val path = Themes.current.backgroundPath
+        if (path.isBlank()) {
+            if (bgKey.isNotEmpty()) { bgBitmap?.recycle(); bgBitmap = null; bgKey = "" }
+            return null
+        }
+        val file = File(path)
+        val key = path + ":" + file.lastModified() + ":" + file.length()
+        if (key == bgKey) return bgBitmap
+        bgBitmap?.recycle(); bgBitmap = null; bgKey = key
+        if (!file.isFile) return null
+        return try {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            val targetW = maxOf(width, 720); val targetH = maxOf(height, 1280)
+            while (bounds.outWidth / (sample * 2) >= targetW &&
+                bounds.outHeight / (sample * 2) >= targetH) sample *= 2
+            bgBitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            })
+            bgBitmap
+        } catch (e: Throwable) {
+            Logg.log("Theme background decode failed: ${e.message}")
+            null
+        }
+    }
+
+    private fun frac(v: Float): Float = v - kotlin.math.floor(v)
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
@@ -586,10 +634,30 @@ class AnimatedBackgroundView(ctx: Context) : View(ctx) {
             )
         }
         canvas.drawRect(0f, 0f, w, h, base)
+        // Theme-pack background art, center-cropped, dimmed for text.
+        themeBitmap()?.let { bmp ->
+            val scale = maxOf(w / bmp.width, h / bmp.height)
+            val dw = bmp.width * scale; val dh = bmp.height * scale
+            val left = (w - dw) / 2f; val top = (h - dh) / 2f
+            canvas.drawBitmap(
+                bmp, null, RectF(left, top, left + dw, top + dh),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            val dim = (theme.backgroundDim + if (playerMode) 0f else 0.18f)
+                .coerceIn(0f, 0.9f)
+            val scrimPaint = Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    withAlpha(Th.bg, (dim * 255 * 0.72f).toInt()),
+                    withAlpha(Th.bg, (dim * 255).toInt()),
+                    Shader.TileMode.CLAMP
+                )
+            }
+            canvas.drawRect(0f, 0f, w, h, scrimPaint)
+        }
         val intensity = theme.animIntensity.coerceIn(0f, 1f)
-        val t = if (animating && theme.animated) {
-            (System.currentTimeMillis() - startMs) / 1000f
-        } else 0f
+        val live = animating && theme.animated
+        val t = if (live) (System.currentTimeMillis() - startMs) / 1000f else 0f
         // Warm accent glow near the top, drifting slowly (aurora = wider sweep).
         val sweep = if (theme.animType == "aurora") 0.30f else 0.14f
         val cx = w * (0.72f + sin(t * 0.11f).toFloat() * sweep)
@@ -613,20 +681,117 @@ class AnimatedBackgroundView(ctx: Context) : View(ctx) {
             }
             canvas.drawRect(0f, 0f, w, h, glow2)
         }
-        // Dust particles drifting up (prototype), only while animating.
-        if (animating && theme.animated) {
-            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Th.waveform }
-            for (i in 0 until 26) {
-                val seedX = ((i * 137) % 100) / 100f
-                val speed = 0.008f + (i % 5) * 0.003f
-                val yFrac = 1f - ((t * speed + (i * 61 % 100) / 100f) % 1f)
-                val x = w * (seedX + sin(t * 0.3f + i).toFloat() * 0.012f)
-                dot.alpha = (28 + 70 * intensity * (0.4f + 0.6f * yFrac)).toInt()
-                canvas.drawCircle(x, h * yFrac, dp(context, 1).toFloat() + (i % 3), dot)
+        drawParticles(canvas, w, h, t, live, intensity)
+        if (live && isShown) postInvalidateDelayed(33)
+    }
+
+    private fun drawParticles(
+        canvas: Canvas, w: Float, h: Float, t: Float, live: Boolean, intensity: Float
+    ) {
+        val theme = Themes.current
+        val type = theme.particleType
+        if (type == "none" || theme.particleCount <= 0) return
+        if (!live && !reducedMode) return
+        val total = if (live) theme.particleCount
+            else minOf(18, theme.particleCount / 4)
+        val speed = theme.particleSpeed.coerceIn(0.1f, 1f)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val density = resources.displayMetrics.density
+        for (i in 0 until total) {
+            // Deterministic pseudo-random field: stable across frames.
+            val r1 = frac(i * 0.6180339887f)
+            val r2 = frac(i * 0.7548776662f + 0.37f)
+            val r3 = frac(i * 0.5698402909f + 0.71f)
+            val phase = r2
+            val sway = sin(t * (0.5f + r3) + i * 1.7f).toFloat()
+            when (type) {
+                "snow" -> {
+                    val fall = frac(phase + t * speed * (0.018f + r3 * 0.035f))
+                    val x = w * frac(r1 + sway * 0.012f + t * 0.002f)
+                    val radius = density * (1.1f + r3 * 2.6f)
+                    paint.color = Color.WHITE
+                    paint.alpha = (70 + 150 * intensity * (0.35f + 0.65f * r2)).toInt()
+                    canvas.drawCircle(x, h * fall, radius, paint)
+                }
+                "petals", "leaves" -> {
+                    val fall = frac(phase + t * speed * (0.016f + r3 * 0.028f))
+                    val x = w * frac(r1 + sway * 0.035f)
+                    val y = h * fall
+                    val size = density * (4f + r3 * 6f)
+                    paint.color = if (type == "petals") Th.waveform else Th.accent
+                    paint.alpha = (80 + 130 * intensity).toInt()
+                    canvas.save()
+                    canvas.translate(x, y)
+                    canvas.rotate((t * (24f + r3 * 50f) + i * 37f) % 360f)
+                    canvas.drawOval(RectF(-size, -size * 0.45f, size, size * 0.45f), paint)
+                    canvas.restore()
+                }
+                "rain" -> {
+                    val fall = frac(phase + t * speed * (0.45f + r3 * 0.45f))
+                    val x = w * r1
+                    val y = h * fall
+                    val len = density * (10f + r3 * 18f)
+                    paint.color = Th.waveform
+                    paint.alpha = (45 + 105 * intensity * (0.4f + 0.6f * r2)).toInt()
+                    paint.strokeWidth = density * (0.8f + r3 * 0.7f)
+                    paint.strokeCap = Paint.Cap.ROUND
+                    canvas.drawLine(x, y, x - len * 0.18f, y + len, paint)
+                    paint.style = Paint.Style.FILL
+                }
+                "bubbles" -> {
+                    val rise = 1f - frac(phase + t * speed * (0.020f + r3 * 0.035f))
+                    val x = w * frac(r1 + sway * 0.010f)
+                    val radius = density * (2f + r3 * 7f)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = density * 1.1f
+                    paint.color = Th.waveform
+                    paint.alpha = (55 + 120 * intensity).toInt()
+                    canvas.drawCircle(x, h * rise, radius, paint)
+                    paint.style = Paint.Style.FILL
+                    paint.alpha = (35 + 70 * intensity).toInt()
+                    canvas.drawCircle(x - radius * 0.35f, h * rise - radius * 0.35f,
+                        radius * 0.22f, paint)
+                }
+                "fireflies", "embers" -> {
+                    val rise = 1f - frac(phase + t * speed * (0.010f + r3 * 0.022f))
+                    val x = w * frac(r1 + sway * 0.025f)
+                    val y = h * rise
+                    val twinkle = 0.35f + 0.65f *
+                        abs(sin(t * (0.7f + r3 * 1.4f) + i * 2.3f)).toFloat()
+                    val radius = density * (1.4f + r3 * 2.2f)
+                    paint.color = Th.accent
+                    paint.alpha = (26 * twinkle * intensity).toInt().coerceAtLeast(0)
+                    canvas.drawCircle(x, y, radius * 3.2f, paint)
+                    paint.color = Th.waveform
+                    paint.alpha = ((60 + 170 * intensity) * twinkle).toInt()
+                    canvas.drawCircle(x, y, radius, paint)
+                }
+                "stars" -> {
+                    val x = w * r1
+                    val y = h * frac(r2 + t * 0.0015f)
+                    val twinkle = 0.30f + 0.70f *
+                        abs(sin(t * (0.5f + r3) + i * 1.9f)).toFloat()
+                    paint.color = Color.WHITE
+                    paint.alpha = ((50 + 180 * intensity) * twinkle).toInt()
+                    val radius = density * (0.7f + r3 * 1.5f)
+                    canvas.drawCircle(x, y, radius, paint)
+                    if (r3 > 0.86f) {
+                        paint.alpha = (90 * twinkle * intensity).toInt()
+                        paint.strokeWidth = density * 0.8f
+                        val arm = radius * 4f
+                        canvas.drawLine(x - arm, y, x + arm, y, paint)
+                        canvas.drawLine(x, y - arm, x, y + arm, paint)
+                        paint.style = Paint.Style.FILL
+                    }
+                }
+                else -> { // dust / notes: gentle upward drift (prototype)
+                    val yFrac = 1f - frac(phase + t * speed * (0.012f + r3 * 0.020f))
+                    val x = w * frac(r1 + sway * 0.012f)
+                    paint.color = Th.waveform
+                    paint.alpha = (28 + 90 * intensity * (0.4f + 0.6f * yFrac)).toInt()
+                    canvas.drawCircle(x, h * yFrac, density * (1f + r3 * 1.8f), paint)
+                }
             }
-        }
-        if (animating && theme.animated && isShown) {
-            postInvalidateDelayed(33)
         }
     }
 }

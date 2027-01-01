@@ -173,8 +173,35 @@ object Store {
         }
     }
 
+    private var initialized = false
+
+    /** Persist a theme pack's background art; returns its local path. */
+    fun saveThemeBackground(themeId: String, bytes: ByteArray): String {
+        if (!initialized) return ""
+        return try {
+            val safe = themeId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val d = File(dir, "themes/$safe").apply { mkdirs() }
+            val f = File(d, "background.webp")
+            f.writeBytes(bytes)
+            f.absolutePath
+        } catch (e: Throwable) {
+            Logg.log("Theme background save failed: ${e.message}")
+            ""
+        }
+    }
+
+    fun deleteThemeBackground(themeId: String) {
+        if (!initialized) return
+        try {
+            val safe = themeId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            File(dir, "themes/$safe").deleteRecursively()
+        } catch (_: Throwable) {
+        }
+    }
+
     fun init(ctx: Context) {
         dir = ctx.filesDir
+        initialized = true
         try {
             val f = File(dir, "library.json")
             if (f.exists()) {

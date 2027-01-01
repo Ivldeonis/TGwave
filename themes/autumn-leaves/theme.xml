@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.autumn-leaves</id>
+    <name>Autumn Leaves</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>Golden trees and leaves on the evening wind.</description>
+  </meta>
+  <colors>
+    <background>#2A1714</background>
+    <backgroundElevated>#3D2018</backgroundElevated>
+    <surface>#4E2A1E</surface>
+    <surfaceVariant>#653827</surfaceVariant>
+    <outline>#85503A</outline>
+    <textPrimary>#FFF7ED</textPrimary>
+    <textSecondary>#EAC9AE</textSecondary>
+    <textDisabled>#AD8B74</textDisabled>
+    <accent>#F59E0B</accent>
+    <onAccent>#2A1703</onAccent>
+    <accentSoft>#5A3512</accentSoft>
+    <success>#4ADE80</success>
+    <warning>#FACC15</warning>
+    <error>#F87171</error>
+    <seekPlayed>#F59E0B</seekPlayed>
+    <seekBuffered>#D8A878</seekBuffered>
+    <seekRemaining>#5C382A</seekRemaining>
+    <waveform>#FDBA74</waveform>
+    <scrim>#99170805</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.46"/>
+  </assets>
+  <animations>
+    <background type="gradientDrift" durationMs="14000" intensity="0.5"/>
+    <particles type="leaves" count="58" speed="0.44"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

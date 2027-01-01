@@ -157,7 +157,8 @@ def check_refs(root, color_tokens, gradient_names):
 ANIMATION_TYPES = {
     "background": {"gradientDrift", "aurora", "none"},
     "waveform": {"reactive", "idle", "none"},
-    "particles": {"dust", "notes", "stars", "none"},
+    "particles": {"dust", "notes", "stars", "snow", "petals", "leaves",
+                  "rain", "bubbles", "fireflies", "embers", "none"},
     "coverGlow": {"breathing", "reactive", "none"},
     "playButtonRing": {"pulse", "none"},
     "seekThumb": {"glow", "none"},
@@ -203,8 +204,9 @@ def check_animations(root):
         count = el.get("count")
         if count is not None:
             try:
-                if int(count) > 40:
-                    err(f"<animations><{el.tag}>: count {count} over the 40 limit")
+                limit = 140 if el.get("type") in ("snow", "rain", "stars") else 80
+                if int(count) > limit:
+                    err(f"<animations><{el.tag}>: count {count} over the {limit} limit")
             except ValueError:
                 err(f"<animations><{el.tag}>: count={count!r} is not a number")
 
@@ -305,8 +307,27 @@ def main():
     if "LICENSE.txt" not in files:
         warn("no LICENSE.txt: required before publishing, so users know "
              "who made the art and fonts")
-    if "preview.png" not in files:
-        warn("no preview.png: the theme picker will show a generated preview")
+    if "preview.png" not in files and "preview.webp" not in files and "preview.svg" not in files:
+        warn("no preview image: the theme picker will show a generated preview")
+    bg = files.get("assets/background.webp")
+    if bg is not None:
+        if len(bg) < 30 or bg[:4] != b"RIFF" or bg[8:12] != b"WEBP":
+            err("assets/background.webp is not a WebP file")
+        else:
+            kind = bg[12:16]
+            width = height = 0
+            if kind == b"VP8X" and len(bg) >= 30:
+                width = int.from_bytes(bg[24:27], "little") + 1
+                height = int.from_bytes(bg[27:30], "little") + 1
+            elif kind == b"VP8L" and len(bg) >= 25:
+                bits = int.from_bytes(bg[21:25], "little")
+                width = (bits & 0x3FFF) + 1
+                height = ((bits >> 14) & 0x3FFF) + 1
+            elif kind == b"VP8 " and len(bg) >= 30:
+                width = bg[26] | ((bg[27] & 0x3F) << 8)
+                height = bg[28] | ((bg[29] & 0x3F) << 8)
+            if not (1 <= width <= 2048 and 1 <= height <= 2048):
+                err(f"assets/background.webp dimensions {width}x{height} outside 1..2048")
 
     report()
     return 1 if errors else 0

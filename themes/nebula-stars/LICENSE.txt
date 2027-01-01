@@ -1,0 +1,4 @@
+Nebula Stars theme for TGWave
+Copyright TGWave contributors
+Licensed under Creative Commons Attribution 4.0 International (CC-BY-4.0).
+Background art was created procedurally for TGWave; no third-party artwork or brands.

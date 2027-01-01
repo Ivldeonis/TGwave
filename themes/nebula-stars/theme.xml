@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.nebula-stars</id>
+    <name>Nebula Stars</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>Deep space nebula with twinkling stars.</description>
+  </meta>
+  <colors>
+    <background>#0B0724</background>
+    <backgroundElevated>#17103D</backgroundElevated>
+    <surface>#211657</surface>
+    <surfaceVariant>#2E1F73</surfaceVariant>
+    <outline>#46339C</outline>
+    <textPrimary>#F5F3FF</textPrimary>
+    <textSecondary>#CFC6F5</textSecondary>
+    <textDisabled>#8D81BE</textDisabled>
+    <accent>#C084FC</accent>
+    <onAccent>#2A0A3D</onAccent>
+    <accentSoft>#3B1D5C</accentSoft>
+    <success>#34D399</success>
+    <warning>#FBBF24</warning>
+    <error>#FB7185</error>
+    <seekPlayed>#C084FC</seekPlayed>
+    <seekBuffered>#B8A9E8</seekBuffered>
+    <seekRemaining>#382A6E</seekRemaining>
+    <waveform>#F0ABFC</waveform>
+    <scrim>#9906041C</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.38"/>
+  </assets>
+  <animations>
+    <background type="aurora" durationMs="14000" intensity="0.62"/>
+    <particles type="stars" count="130" speed="0.3"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.neon-rain</id>
+    <name>Neon Rain</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>A rainy neon city after midnight.</description>
+  </meta>
+  <colors>
+    <background>#050816</background>
+    <backgroundElevated>#0B1030</backgroundElevated>
+    <surface>#121A42</surface>
+    <surfaceVariant>#1B2660</surfaceVariant>
+    <outline>#2D3B8F</outline>
+    <textPrimary>#F0F7FF</textPrimary>
+    <textSecondary>#B9C8F2</textSecondary>
+    <textDisabled>#7787B8</textDisabled>
+    <accent>#00E5FF</accent>
+    <onAccent>#02202A</onAccent>
+    <accentSoft>#073744</accentSoft>
+    <success>#34D399</success>
+    <warning>#FFD640</warning>
+    <error>#FF2D95</error>
+    <seekPlayed>#00E5FF</seekPlayed>
+    <seekBuffered>#8EA6E8</seekBuffered>
+    <seekRemaining>#263064</seekRemaining>
+    <waveform>#FF5CA8</waveform>
+    <scrim>#99020818</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.4"/>
+  </assets>
+  <animations>
+    <background type="aurora" durationMs="14000" intensity="0.62"/>
+    <particles type="rain" count="120" speed="0.72"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

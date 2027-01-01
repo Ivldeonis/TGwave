@@ -28,6 +28,8 @@ object ThemeCatalog {
         val releaseAssetUrl: String = "",
         val releaseAssetSha256: String = "",
         val releaseAssetSizeBytes: Long = 0,
+        val description: String = "",
+        val particleType: String = "",
         val colors: Map<String, Int>
     )
 
@@ -41,7 +43,7 @@ object ThemeCatalog {
         conn.connectTimeout = 12000
         conn.readTimeout = 20000
         conn.instanceFollowRedirects = true
-        conn.setRequestProperty("User-Agent", "TGWave/0.4.1")
+        conn.setRequestProperty("User-Agent", "TGWave/0.5")
         try {
             if (conn.responseCode !in 200..299) {
                 throw IllegalStateException("HTTP " + conn.responseCode)
@@ -98,6 +100,8 @@ object ThemeCatalog {
                         releaseAssetUrl = o.optString("releaseAssetUrl"),
                         releaseAssetSha256 = o.optString("releaseAssetSha256").lowercase(),
                         releaseAssetSizeBytes = o.optLong("releaseAssetSizeBytes"),
+                        description = o.optString("description"),
+                        particleType = o.optString("particleType"),
                         colors = colors
                     )
                 )

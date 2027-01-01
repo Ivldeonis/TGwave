@@ -18,6 +18,11 @@
     <string name="tab_cache">Кеш</string>
     <string name="tab_settings">Настройки</string>
     <string name="settings_title">Настройки</string>
+    <string name="home_empty_body">Добавь группу, комнату, канал, бота или чат в Настройках — и он будет жить здесь, на главной.</string>
+    <string name="home_empty_title">Закреплённых мест пока нет</string>
+    <string name="search_pinned">Поиск закреплённых</string>
+    <string name="add_sources_body">Закрепи места, откуда играет музыка, — на главной показываются только закреплённые.</string>
+    <string name="add_sources">Добавить источники</string>
     <string name="search_sources">Поиск источников</string>
     <string name="search_tracks">Поиск треков</string>
     <string name="filter_all">Все</string>
@@ -150,8 +155,8 @@
     <string name="cache_freed">Освобождено %1$s</string>
     <string name="cache_favorites_size">Избранное офлайн: %1$s</string>
     <string name="cache_temp_size">Временное: %1$s</string>
-    <string name="sources_visibility">Источники на главной</string>
-    <string name="sources_visibility_body">Выбери, что показывает главная. Закреплённые места показываются всегда. Поиск ищет среди видимых и закреплённых.</string>
+    <string name="sources_visibility">Источники в списке добавления</string>
+    <string name="sources_visibility_body">Выбери, что показывает список «Добавить источники». Закреплённые места всегда на главной.</string>
     <string name="sources_folders">Папки Telegram</string>
     <string name="sources_folders_body">Если хоть одна папка включена, главная показывает только источники из этих папок (закреплённые всегда).</string>
     <string name="sources_folders_none">Папок Telegram ещё нет или они не загрузились. Выбор папок появится здесь.</string>

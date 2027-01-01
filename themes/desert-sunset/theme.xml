@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<theme schemaVersion="1">
+  <meta>
+    <id>catalog.desert-sunset</id>
+    <name>Desert Sunset</name>
+    <author>TGWave</author>
+    <version>1.0.0</version>
+    <variant>dark</variant>
+    <description>Warm dunes, a low sun and rising embers.</description>
+  </meta>
+  <colors>
+    <background>#2B1830</background>
+    <backgroundElevated>#3E2138</backgroundElevated>
+    <surface>#512B42</surface>
+    <surfaceVariant>#683852</surfaceVariant>
+    <outline>#8A4E63</outline>
+    <textPrimary>#FFF7ED</textPrimary>
+    <textSecondary>#EFD0BE</textSecondary>
+    <textDisabled>#B08D84</textDisabled>
+    <accent>#FB923C</accent>
+    <onAccent>#331503</onAccent>
+    <accentSoft>#5C2E14</accentSoft>
+    <success>#4ADE80</success>
+    <warning>#FACC15</warning>
+    <error>#F87171</error>
+    <seekPlayed>#FB923C</seekPlayed>
+    <seekBuffered>#DCA58E</seekBuffered>
+    <seekRemaining>#5E3548</seekRemaining>
+    <waveform>#FDBA74</waveform>
+    <scrim>#991A0C18</scrim>
+  </colors>
+  <assets>
+    <background file="assets/background.webp" dim="0.44"/>
+  </assets>
+  <animations>
+    <background type="gradientDrift" durationMs="14000" intensity="0.55"/>
+    <particles type="embers" count="54" speed="0.4"/>
+    <waveform type="reactive"/>
+    <coverGlow type="breathing" intensity="0.45"/>
+    <playButtonRing type="pulse"/>
+  </animations>
+</theme>

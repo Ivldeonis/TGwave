@@ -21,7 +21,12 @@ data class ThemeDef(
     val animated: Boolean = false,
     val animType: String = "none", // gradientDrift | aurora | none
     val animIntensity: Float = 0.35f,
-    val imported: Boolean = false
+    val imported: Boolean = false,
+    val particleType: String = "dust",
+    val particleCount: Int = 26,
+    val particleSpeed: Float = 0.4f,
+    val backgroundPath: String = "",
+    val backgroundDim: Float = 0.45f
 ) {
     fun color(token: String): Int = colors[token] ?: Themes.builtins[0].colors[token] ?: 0xFF000000.toInt()
 
@@ -29,6 +34,10 @@ data class ThemeDef(
         .put("id", id).put("name", name)
         .put("animated", animated).put("animType", animType)
         .put("animIntensity", animIntensity.toDouble())
+        .put("particleType", particleType).put("particleCount", particleCount)
+        .put("particleSpeed", particleSpeed.toDouble())
+        .put("backgroundPath", backgroundPath)
+        .put("backgroundDim", backgroundDim.toDouble())
         .put("colors", JSONObject().also { o ->
             colors.forEach { (k, v) -> o.put(k, String.format("#%08X", v)) }
         })
@@ -45,7 +54,12 @@ data class ThemeDef(
             return ThemeDef(
                 id, o.optString("name").ifBlank { id }, colors,
                 o.optBoolean("animated"), o.optString("animType", "none"),
-                o.optDouble("animIntensity", 0.35).toFloat(), imported = true
+                o.optDouble("animIntensity", 0.35).toFloat(), imported = true,
+                particleType = o.optString("particleType", "dust"),
+                particleCount = o.optInt("particleCount", 26),
+                particleSpeed = o.optDouble("particleSpeed", 0.4).toFloat(),
+                backgroundPath = o.optString("backgroundPath", ""),
+                backgroundDim = o.optDouble("backgroundDim", 0.45).toFloat()
             )
         }
     }
@@ -226,6 +240,45 @@ object Themes {
 
     private const val MAX_ZIP = 8 * 1024 * 1024
     private const val MAX_XML = 256 * 1024
+    private const val MAX_IMAGE = 2 * 1024 * 1024
+
+    val particleTypes = setOf(
+        "none", "dust", "notes", "stars", "snow", "petals", "leaves",
+        "rain", "bubbles", "fireflies", "embers"
+    )
+
+    private fun validateWebp(data: ByteArray, name: String) {
+        fun bad(): Nothing = throw ThemeParseException(ThemeError.UNSAFE_ENTRY, name)
+        if (data.size < 30) bad()
+        if (String(data, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+            String(data, 8, 4, Charsets.US_ASCII) != "WEBP") bad()
+        val kind = String(data, 12, 4, Charsets.US_ASCII)
+        var width = 0; var height = 0
+        fun le24(off: Int) = (data[off].toInt() and 0xFF) or
+            ((data[off + 1].toInt() and 0xFF) shl 8) or
+            ((data[off + 2].toInt() and 0xFF) shl 16)
+        when (kind) {
+            "VP8X" -> { width = le24(24) + 1; height = le24(27) + 1 }
+            "VP8L" -> {
+                if (data.size < 25) bad()
+                val bits = (data[21].toInt() and 0xFF) or
+                    ((data[22].toInt() and 0xFF) shl 8) or
+                    ((data[23].toInt() and 0xFF) shl 16) or
+                    ((data[24].toInt() and 0xFF) shl 24)
+                width = (bits and 0x3FFF) + 1
+                height = ((bits shr 14) and 0x3FFF) + 1
+            }
+            "VP8 " -> {
+                if (data.size < 30) bad()
+                width = ((data[26].toInt() and 0xFF) or
+                    ((data[27].toInt() and 0x3F) shl 8))
+                height = ((data[28].toInt() and 0xFF) or
+                    ((data[29].toInt() and 0x3F) shl 8))
+            }
+            else -> bad()
+        }
+        if (width !in 1..2048 || height !in 1..2048) bad()
+    }
     private val forbiddenExt = listOf(
         ".zip", ".apk", ".dex", ".so", ".jar", ".sh", ".exe", ".bat", ".dll"
     )
@@ -239,6 +292,7 @@ object Themes {
     fun parseZip(bytes: ByteArray): ThemeDef {
         if (bytes.size > MAX_ZIP) throw ThemeParseException(ThemeError.TOO_BIG)
         var xml: ByteArray? = null
+        var background: ByteArray? = null
         var sawEntry = false
         try {
             ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
@@ -255,7 +309,19 @@ object Themes {
                     if (!entry.isDirectory && forbiddenExt.any { lower.endsWith(it) }) {
                         throw ThemeParseException(ThemeError.UNSAFE_ENTRY, name)
                     }
-                    if (isThemeXml && !entry.isDirectory) {
+                    val isBackground = lower == "assets/background.webp" ||
+                        (lower.endsWith("/assets/background.webp") && lower.count { it == '/' } == 2)
+                    if (!entry.isDirectory && (lower.endsWith(".webp") || lower.endsWith(".png") ||
+                            lower.endsWith(".jpg") || lower.endsWith(".jpeg"))) {
+                        val data = zip.readBytes()
+                        if (data.size > MAX_IMAGE) {
+                            throw ThemeParseException(ThemeError.TOO_BIG, name)
+                        }
+                        if (isBackground) {
+                            validateWebp(data, name)
+                            background = data
+                        }
+                    } else if (isThemeXml && !entry.isDirectory) {
                         val data = zip.readBytes()
                         if (data.size > MAX_XML) throw ThemeParseException(ThemeError.XML_TOO_BIG)
                         xml = data
@@ -270,10 +336,13 @@ object Themes {
         }
         if (!sawEntry) throw ThemeParseException(ThemeError.NOT_ZIP)
         val xmlBytes = xml ?: throw ThemeParseException(ThemeError.NO_THEME_XML)
-        return parseXml(String(xmlBytes, Charsets.UTF_8))
+        val def = parseXml(String(xmlBytes, Charsets.UTF_8), background != null)
+        val bg = background ?: return def
+        val path = Store.saveThemeBackground(def.id, bg)
+        return if (path.isBlank()) def else def.copy(backgroundPath = path)
     }
 
-    fun parseXml(xml: String): ThemeDef {
+    fun parseXml(xml: String, hasBackground: Boolean = false): ThemeDef {
         val upper = xml.uppercase()
         if (upper.contains("<!DOCTYPE") || upper.contains("<!ENTITY")) {
             throw ThemeParseException(ThemeError.DOCTYPE)
@@ -330,31 +399,78 @@ object Themes {
             throw ThemeParseException(ThemeError.SEEK_ZONES)
         }
 
-        // Animations (optional): background drift/aurora + reactive waveform.
+        // Assets (optional): background art. The file itself is extracted
+        // and validated by parseZip; XML only declares it and its dim.
+        var backgroundDim = 0.45f
+        val assetsBlock = Regex(
+            "<assets(?:\\s[^>]*)?>(.*?)</assets>",
+            setOf(RegexOption.DOT_MATCHES_ALL)
+        ).find(xml)?.groupValues?.get(1)
+        if (assetsBlock != null) {
+            val bgTag = Regex("<background\\s+([^>]*)/?>").find(assetsBlock)?.groupValues?.get(1)
+            if (bgTag != null) {
+                fun attr(n: String) = Regex("$n\\s*=\\s*\"([^\"]*)\"")
+                    .find(bgTag)?.groupValues?.get(1)
+                val file = attr("file")
+                if (file != null && file != "assets/background.webp") {
+                    throw ThemeParseException(ThemeError.UNSAFE_ENTRY, file)
+                }
+                if (file != null && !hasBackground) {
+                    // theme.xml-only catalog fallback: keep colors/particles,
+                    // background art arrives with the full zip pack.
+                    Logg.log("Theme $id declares background art; xml-only install has none")
+                }
+                attr("dim")?.toFloatOrNull()?.let { backgroundDim = it.coerceIn(0f, 0.85f) }
+            }
+        }
+
+        // Animations (optional): background drift/aurora, particles and
+        // the reactive waveform. Unknown types are ignored, never fatal.
         var animType = "none"
         var intensity = 0.35f
+        var particleType = "dust"
+        var particleCount = 26
+        var particleSpeed = 0.4f
         val animBlock = Regex(
             "<animations(?:\\s[^>]*)?>(.*?)</animations>",
             setOf(RegexOption.DOT_MATCHES_ALL)
         ).find(xml)?.groupValues?.get(1)
         if (animBlock != null) {
-            val bgTag = Regex("<background\\s+([^>]*)/?>").find(animBlock)?.groupValues?.get(1)
+            fun tagAttrs(tag: String) =
+                Regex("<$tag\\s+([^>]*)/?>").find(animBlock)?.groupValues?.get(1)
+            fun attr(attrs: String?, n: String) = attrs?.let {
+                Regex("$n\\s*=\\s*\"([^\"]*)\"").find(it)?.groupValues?.get(1)
+            }
+            val bgTag = tagAttrs("background")
             if (bgTag != null) {
-                val type = Regex("type\\s*=\\s*\"([^\"]*)\"").find(bgTag)?.groupValues?.get(1)
+                val type = attr(bgTag, "type")
                 if (type in listOf("gradientDrift", "aurora")) animType = type!!
-                val rawIntensity = Regex("intensity\\s*=\\s*\"([^\"]*)\"")
-                    .find(bgTag)?.groupValues?.get(1)?.toFloatOrNull()
-                if (rawIntensity != null) intensity = rawIntensity.coerceIn(0f, 1f)
+                attr(bgTag, "intensity")?.toFloatOrNull()
+                    ?.let { intensity = it.coerceIn(0f, 1f) }
+            }
+            val pTag = tagAttrs("particles")
+            if (pTag != null) {
+                val type = attr(pTag, "type")
+                if (type in particleTypes) particleType = type!!
+                val maxCount = if (particleType in setOf("snow", "rain", "stars")) 140 else 80
+                attr(pTag, "count")?.toIntOrNull()
+                    ?.let { particleCount = it.coerceIn(0, maxCount) }
+                attr(pTag, "speed")?.toFloatOrNull()
+                    ?.let { particleSpeed = it.coerceIn(0.1f, 1f) }
             }
         }
         return ThemeDef(
             id = if (id.startsWith("imported.")) id else "imported.$id",
             name = name,
             colors = colors,
-            animated = animType != "none",
+            animated = animType != "none" || particleType != "none",
             animType = animType,
             animIntensity = intensity,
-            imported = true
+            imported = true,
+            particleType = particleType,
+            particleCount = particleCount,
+            particleSpeed = particleSpeed,
+            backgroundDim = backgroundDim
         )
     }
 
