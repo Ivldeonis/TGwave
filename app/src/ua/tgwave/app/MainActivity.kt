@@ -130,6 +130,9 @@ class MainActivity : Activity() {
     private var botRepliesScroll: ScrollView? = null
     private var botRiskText: TextView? = null
     private var botBusy: Boolean = false
+    private var botDraft: String = ""
+    private var effectsBottom: View? = null
+    private val fxChipViews = mutableMapOf<String, View>()
     // fullscreen shader effects state
     private var shaderView: ShaderFxView? = null
     private var shaderFailed: Boolean = false
@@ -170,6 +173,23 @@ class MainActivity : Activity() {
             setMargins(dp(14), dp(6), dp(14), dp(12))
         })
         root.addView(column, FrameLayout.LayoutParams(-1, -1))
+        // While the keyboard is open, mini-player + tab bar hide so the
+        // bot input row (and login/search fields) stay visible above the
+        // keyboard even on small screens (adjustResize shrinks content).
+        if (Build.VERSION.SDK_INT >= 30) {
+            root.setOnApplyWindowInsetsListener { _, insets ->
+                val ime = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom
+                val kb = ime > dp(80)
+                if (kb) {
+                    miniPlayer.visibility = View.GONE
+                    tabBar.visibility = View.GONE
+                } else {
+                    renderMiniPlayer()
+                    renderTabs()
+                }
+                insets
+            }
+        }
         setContentView(root)
         applyWindowColors()
 
@@ -637,7 +657,16 @@ class MainActivity : Activity() {
         return btn
     }
 
+    private fun disposeShader() {
+        val v = shaderView ?: return
+        shaderView = null
+        runCatching { v.onPause() }
+            .onFailure { Logg.log("ShaderFx dispose failed: ${it.javaClass.simpleName}: ${it.message}") }
+        (v.parent as? ViewGroup)?.removeView(v)
+    }
+
     private fun renderContent() {
+        if (screen != Screen.EFFECTS) disposeShader()
         content.removeAllViews()
         val view = when (screen) {
             Screen.LANGUAGE -> languageView()
@@ -1866,9 +1895,17 @@ class MainActivity : Activity() {
         tracksStatus = status
         col.addView(status)
 
-        if (source.kind == SourceKind.BOT) {
-            col.addView(botSection(source), LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(10)
+        val isBot = source.kind == SourceKind.BOT
+        if (isBot) {
+            // v0.7.1: replies box is flexible (weight), the input row is
+            // pinned below it and the track list flexes too. The old fixed
+            // 300dp replies box overflowed the column on 1080x2400 with
+            // mini-player + tab bar, pushing the input off-screen.
+            col.addView(botSection(source), LinearLayout.LayoutParams(-1, 0, 1.6f).apply {
+                bottomMargin = dp(8)
+            })
+            col.addView(botInputRow(source), LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
             })
         }
 
@@ -1935,7 +1972,7 @@ class MainActivity : Activity() {
         frame.addView(jumps, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END).apply {
             setMargins(0, 0, dp(4), 0)
         })
-        col.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        col.addView(frame, LinearLayout.LayoutParams(-1, 0, if (isBot) 1.0f else 1f))
         updateTracksStatus()
         updatePositionLabel()
         return col
@@ -3572,27 +3609,53 @@ class MainActivity : Activity() {
             setBackgroundColor(Color.TRANSPARENT)
             isClickable = true
             setOnClickListener {
+                // Toggle in place: rebuilding the screen here detached and
+                // re-attached the GLSurfaceView, which can kill the app on
+                // Mali drivers. The GL view must stay attached.
                 effectsControlsVisible = !effectsControlsVisible
-                renderContent()
+                effectsBottom?.visibility =
+                    if (effectsControlsVisible) View.VISIBLE else View.GONE
             }
         }
         // v0.7: own GLSL shader presets (OpenGL ES 2.0, Android 12-safe),
         // driven by bass/mid/high from our own PCM pipeline. Reduced/off
         // or battery saver -> static frame; GL failure -> Canvas wave.
-        val useShader = !shaderFailed && Store.themeAnimation != "off"
+        var useShader = !shaderFailed && Store.themeAnimation != "off"
         if (useShader) {
-            val gl = shaderView ?: ShaderFxView(this).also { v ->
-                v.onFailure = {
-                    shaderFailed = true
-                    if (screen == Screen.EFFECTS) renderContent()
+            val gl = try {
+                shaderView ?: ShaderFxView(this).also { v ->
+                    v.onFailure = {
+                        shaderFailed = true
+                        disposeShader()
+                        toast(getString(R.string.fx_fallback))
+                        if (screen == Screen.EFFECTS) renderContent()
+                    }
+                    shaderView = v
                 }
-                shaderView = v
+            } catch (t: Throwable) {
+                Logg.log("ShaderFx create failed preset=${Store.effectsPreset}: " +
+                    "${t.javaClass.simpleName}: ${t.message}")
+                shaderFailed = true
+                useShader = false
+                toast(getString(R.string.fx_fallback))
+                null
             }
-            (gl.parent as? ViewGroup)?.removeView(gl)
-            gl.preset = Store.effectsPreset
-            gl.animating = ambientAllowed()
-            frame.addView(gl, FrameLayout.LayoutParams(-1, -1))
-        } else {
+            if (gl != null) {
+                if (gl.parent != null && gl.parent !== frame) {
+                    // Never move a live GLSurfaceView between parents.
+                    disposeShader()
+                    shaderFailed = true
+                    useShader = false
+                } else {
+                    gl.preset = Store.effectsPreset
+                    gl.animating = ambientAllowed()
+                    if (gl.parent == null) {
+                        frame.addView(gl, FrameLayout.LayoutParams(-1, -1))
+                    }
+                }
+            }
+        }
+        if (!useShader) {
             val wave = ReactiveWaveView(this).apply {
                 waveEnabled = waveAllowed()
                 mode = if (Store.visualizerType == "off") "bars" else Store.visualizerType
@@ -3621,7 +3684,7 @@ class MainActivity : Activity() {
             titles.addView(sc.apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
         }
         frame.addView(titles, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
-        if (effectsControlsVisible) {
+        run {
             val bottom = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
@@ -3646,8 +3709,16 @@ class MainActivity : Activity() {
                             Store.effectsPreset = value
                             Store.save()
                             shaderView?.preset = value
-                            renderContent()
-                        },
+                            // Update chip states in place; do not rebuild
+                            // the screen around a live GLSurfaceView.
+                            for ((v2, chip) in fxChipViews) {
+                                chip.background = if (v2 == value)
+                                    rounded(Th.accent, 999, Th.accent, 2)
+                                else rounded(Th.surface, 999, Th.outline)
+                                (chip as? TextView)?.setTextColor(
+                                    if (v2 == value) Th.onAccent else Th.textPrimary)
+                            }
+                        }.also { fxChipViews[value] = it },
                         LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }
                     )
                 }
@@ -3679,6 +3750,8 @@ class MainActivity : Activity() {
             bottom.addView(controls)
             bottom.addView(text(getString(R.string.effects_hint), 12f, Th.textSecondary)
                 .apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
+            bottom.visibility = if (effectsControlsVisible) View.VISIBLE else View.GONE
+            effectsBottom = bottom
             frame.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
         return frame
@@ -3945,13 +4018,31 @@ class MainActivity : Activity() {
             addView(replies, ViewGroup.LayoutParams(-1, -2))
         }
         botRepliesScroll = scroll
-        box.addView(scroll, LinearLayout.LayoutParams(-1, dp(300)))
+        box.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        renderBotReplies()
+        return box
+    }
+
+
+    /** Pinned bot input row: always visible above mini-player/tab bar. */
+    private fun botInputRow(source: Source): View {
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(10), 0, 0)
+            background = rounded(Th.surface, 20, Th.outline)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         val input = input(R.string.bot_write_hint, InputType.TYPE_CLASS_TEXT)
+        input.setText(botDraft)
+        input.setSelection(botDraft.length)
+        input.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+        input.addTextChangedListener(object : android.text.TextWatcher {
+            override fun afterTextChanged(s: android.text.Editable?) {
+                botDraft = s?.toString() ?: ""
+            }
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
         inputRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f).apply {
             rightMargin = dp(8)
         })
@@ -3959,6 +4050,7 @@ class MainActivity : Activity() {
             val text = input.text.toString().trim()
             if (text.isEmpty() || botBusy) return@primaryButton
             input.setText("")
+            botDraft = ""
             botBusy = true
             renderBotReplies()
             Td.sendBotText(source.chatId, text) { error ->
@@ -3979,9 +4071,13 @@ class MainActivity : Activity() {
                 }
             }
         }, LinearLayout.LayoutParams(-2, -2))
-        box.addView(inputRow)
-        renderBotReplies()
-        return box
+        input.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND) {
+                (inputRow.getChildAt(1) as? View)?.performClick()
+                true
+            } else false
+        }
+        return inputRow
     }
 
     private fun openUrlConfirm(url: String) {

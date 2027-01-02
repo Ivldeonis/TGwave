@@ -237,4 +237,5 @@
     <string name="bot_open_link_title">Открыть ссылку от бота?</string>
     <string name="bot_open_link">Открыть</string>
     <string name="bot_copied">Скопировано</string>
+    <string name="fx_fallback">Шейдерный эффект недоступен на этом устройстве, показываем обычный визуализатор. Детали — в диагностическом логе в Настройках.</string>
 </resources>

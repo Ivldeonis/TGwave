@@ -237,4 +237,5 @@
     <string name="bot_open_link_title">Відкрити посилання від бота?</string>
     <string name="bot_open_link">Відкрити</string>
     <string name="bot_copied">Скопійовано</string>
+    <string name="fx_fallback">Шейдерний ефект недоступний на цьому пристрої, показуємо звичайний візуалізатор. Деталі — у діагностичному лозі в Налаштуваннях.</string>
 </resources>

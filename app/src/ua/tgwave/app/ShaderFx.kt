@@ -44,7 +44,7 @@ class ShaderFxView(ctx: Context) : GLSurfaceView(ctx) {
     private var failureReported = false
 
     private val renderer = FxRenderer { msg ->
-        Logg.log("ShaderFx failed, Canvas fallback: $msg")
+        Logg.log("ShaderFx failed preset=$preset stage=$msg, Canvas fallback")
         if (!failureReported) {
             failureReported = true
             post { onFailure?.invoke() }
@@ -53,9 +53,26 @@ class ShaderFxView(ctx: Context) : GLSurfaceView(ctx) {
 
     init {
         setEGLContextClientVersion(2)
-        // 16-bit colour, no depth/stencil: cheapest surface that looks fine.
-        setEGLConfigChooser(5, 6, 5, 0, 0, 0)
-        preserveEGLContextOnPause = true
+        // Standard RGBA8888, no depth/stencil. The old RGB565 config is
+        // legal but some Mali drivers handle it poorly with preserved
+        // contexts; the plain config is the safest common denominator.
+        setEGLConfigChooser(8, 8, 8, 8, 0, 0)
+        // Do not preserve the context across pause/detach: a fresh
+        // context + recompiled program is predictable, a preserved one
+        // re-attached to a new surface is where Mali drivers crash.
+        preserveEGLContextOnPause = false
+        // Render at bounded resolution, compositor upscales: fragment
+        // shaders are fill-rate bound on Mali-G76.
+        runCatching {
+            val dm = ctx.resources.displayMetrics
+            val scale = minOf(1f, 1280f / max(dm.widthPixels, dm.heightPixels).toFloat())
+            if (scale < 1f) {
+                holder.setFixedSize(
+                    (dm.widthPixels * scale).toInt().coerceAtLeast(1),
+                    (dm.heightPixels * scale).toInt().coerceAtLeast(1)
+                )
+            }
+        }
         setRenderer(renderer)
         renderMode = RENDERMODE_CONTINUOUSLY
     }
@@ -105,6 +122,7 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
         }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+      try {
         startedAt = SystemClock.uptimeMillis()
         program = buildProgram(VERT, FRAG)
         if (program == 0) return
@@ -119,22 +137,34 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
         colALoc = GLES20.glGetUniformLocation(program, "uColA")
         colBLoc = GLES20.glGetUniformLocation(program, "uColB")
         colCLoc = GLES20.glGetUniformLocation(program, "uColC")
+        val err = GLES20.glGetError()
+        if (err != GLES20.GL_NO_ERROR) fail("surfaceCreated gl error $err")
+      } catch (t: Throwable) {
+        fail("surfaceCreated ${t.javaClass.simpleName}: ${t.message}")
+      }
     }
 
     override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        // Surface is already size-bounded via holder.setFixedSize, so the
+        // viewport is the full surface. The old code shrank only the
+        // viewport, leaving the rest of the surface undrawn.
         width = max(1, w)
         height = max(1, h)
-        // Bound the fragment work: render at most ~720p worth of pixels,
-        // the surface upscales. Fragment shaders are fill-rate bound.
-        val scale = minOf(1f, 1280f / max(width, height).toFloat())
-        val vw = (width * scale).toInt().coerceAtLeast(1)
-        val vh = (height * scale).toInt().coerceAtLeast(1)
-        GLES20.glViewport(0, 0, vw, vh)
-        width = vw
-        height = vh
+        runCatching { GLES20.glViewport(0, 0, width, height) }
+            .onFailure { fail("surfaceChanged ${it.javaClass.simpleName}: ${it.message}") }
     }
 
     override fun onDrawFrame(gl: GL10?) {
+      try { drawFrame() } catch (t: Throwable) {
+        fail("drawFrame ${t.javaClass.simpleName}: ${t.message}")
+        runCatching {
+            GLES20.glClearColor(0f, 0f, 0f, 1f)
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        }
+      }
+    }
+
+    private fun drawFrame() {
         // ~30 fps cap: sleep the GL thread a little between frames.
         val now = SystemClock.uptimeMillis()
         val since = now - lastFrameAt
@@ -160,23 +190,24 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
         smoothHigh = smooth(smoothHigh, if (playing) AudioLevel.high else 0f)
 
         GLES20.glUseProgram(program)
-        GLES20.glUniform1f(timeLoc, (SystemClock.uptimeMillis() - startedAt) / 1000f)
-        GLES20.glUniform2f(resLoc, width.toFloat(), height.toFloat())
-        GLES20.glUniform1f(levelLoc, smoothLevel)
-        GLES20.glUniform1f(bassLoc, smoothBass)
-        GLES20.glUniform1f(midLoc, smoothMid)
-        GLES20.glUniform1f(highLoc, smoothHigh)
-        GLES20.glUniform1i(presetLoc, presetIndex)
+        if (timeLoc >= 0) GLES20.glUniform1f(timeLoc, (SystemClock.uptimeMillis() - startedAt) / 1000f)
+        if (resLoc >= 0) GLES20.glUniform2f(resLoc, width.toFloat(), height.toFloat())
+        if (levelLoc >= 0) GLES20.glUniform1f(levelLoc, smoothLevel)
+        if (bassLoc >= 0) GLES20.glUniform1f(bassLoc, smoothBass)
+        if (midLoc >= 0) GLES20.glUniform1f(midLoc, smoothMid)
+        if (highLoc >= 0) GLES20.glUniform1f(highLoc, smoothHigh)
+        if (presetLoc >= 0) GLES20.glUniform1i(presetLoc, presetIndex)
         // Theme colours, read per frame so a theme switch re-tints live.
         setColor(colALoc, Th.bg)
         setColor(colBLoc, Th.accent)
         setColor(colCLoc, Th.waveform)
+        if (posLoc < 0) { fail("draw missing aPos attribute"); return }
         GLES20.glEnableVertexAttribArray(posLoc)
         GLES20.glVertexAttribPointer(posLoc, 2, GLES20.GL_FLOAT, false, 0, quad)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(posLoc)
         val err = GLES20.glGetError()
-        if (err != GLES20.GL_NO_ERROR) fail("gl error $err")
+        if (err != GLES20.GL_NO_ERROR) fail("draw gl error $err")
     }
 
     private fun setColor(loc: Int, color: Int) {
@@ -305,7 +336,7 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
                 vec3 col = uColA * 0.7;
                 col += mix(uColB, uColC, 0.5 + 0.5 * sin(a * 3.0 + uTime)) * glow * (0.7 + uLevel);
                 col += uColC * inner;
-                float spokes = pow(abs(sin(a * 36.0)), 24.0) * smoothstep(0.55, 0.32, r)
+                float spokes = pow(abs(sin(a * 36.0)), 24.0) * (1.0 - smoothstep(0.32, 0.55, r))
                     * smoothstep(0.10, 0.30, r) * uMid;
                 col += uColB * spokes * 0.7;
                 return col;
@@ -324,7 +355,7 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
                     vec2 off = vec2(hash(cell + 3.1) - 0.5, hash(cell + 7.7) - 0.5) * 0.55;
                     float d = length(f - off);
                     float size = 0.05 + h * 0.10 + uBass * 0.06;
-                    float star = smoothstep(size, 0.0, d) * step(0.45, h);
+                    float star = (1.0 - smoothstep(0.0, size, d)) * step(0.45, h);
                     float twinkle = 0.55 + 0.45 * sin(uTime * (2.0 + h * 4.0) + h * 40.0);
                     vec3 tint = mix(uColB, uColC, h);
                     col += tint * star * twinkle * (0.35 + uLevel * 0.9) / (1.0 + fl * 0.6);
@@ -341,7 +372,7 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
                 else if (uPreset == 3) col = particles(vUv);
                 else col = tunnel(vUv);
                 // Gentle vignette keeps titles/controls readable.
-                float vig = smoothstep(1.25, 0.45, length(vUv - 0.5) * 1.6);
+                float vig = (1.0 - smoothstep(0.45, 1.25, length(vUv - 0.5) * 1.6));
                 col *= 0.55 + 0.45 * vig;
                 gl_FragColor = vec4(col, 1.0);
             }
