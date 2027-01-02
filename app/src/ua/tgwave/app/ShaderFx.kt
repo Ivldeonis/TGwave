@@ -298,7 +298,7 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
                 p.x *= uRes.x / uRes.y;
                 float r = length(p) + 0.0001;
                 float a = atan(p.y, p.x);
-                float speed = 0.35 + uBass * 1.6;
+                float speed = 0.55 + uBass * 2.2;
                 float z = 0.28 / r + uTime * speed;
                 float rings = smoothstep(0.45, 0.95, sin(z * 6.2831) * 0.5 + 0.5);
                 float spokes = smoothstep(0.75, 1.0, sin(a * 12.0 + sin(z * 2.0)) * 0.5 + 0.5);
@@ -310,16 +310,16 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
 
             vec3 plasma(vec2 uv) {
                 vec2 p = uv * vec2(uRes.x / uRes.y, 1.0) * 2.2;
-                float t = uTime * (0.12 + uMid * 0.35);
+                float t = uTime * (0.30 + uMid * 0.55);
                 float n = noise(p + vec2(t, -t * 0.7));
                 n += 0.6 * noise(p * 2.1 - vec2(t * 1.4, t));
                 n += 0.35 * noise(p * 4.3 + vec2(-t * 2.0, t * 1.2));
                 n /= 1.95;
-                float band = smoothstep(0.25, 0.85, n + uBass * 0.35);
+                float band = smoothstep(0.18, 0.85, n + uBass * 0.55);
                 vec3 col = palette(band);
                 float sparkle = step(0.997, hash(floor(uv * uRes / 3.0))) * uHigh;
                 col += uColC * sparkle * 0.8;
-                return col * (0.6 + uLevel * 0.7);
+                return col * (0.78 + uLevel * 0.75 + uBass * 0.25);
             }
 
             vec3 ring(vec2 uv) {

@@ -238,4 +238,10 @@
     <string name="bot_open_link">Open</string>
     <string name="bot_copied">Copied</string>
     <string name="fx_fallback">Shader effect is not available on this device, showing the regular visualizer. Details are in the diagnostic log in Settings.</string>
+    <string name="effects_open">✦ Fullscreen effects · %1$s</string>
+    <string name="effects_desc">Animated shader effects under the music on the full screen: Neon Tunnel, Plasma Aurora, Wave Ring, Bass Particles. Open them from the player with the effects button.</string>
+    <string name="effects_current">Effect: %1$s</string>
+    <string name="effects_off_hint">Theme animation is off, so the effect is static.</string>
+    <string name="effects_enable">Turn animation on</string>
+    <string name="bot_latest">↓ Latest</string>
 </resources>

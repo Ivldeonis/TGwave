@@ -132,6 +132,8 @@ class MainActivity : Activity() {
     private var botBusy: Boolean = false
     private var botDraft: String = ""
     private var effectsBottom: View? = null
+    private var effectsPresetLabel: TextView? = null
+    private var effectsHideRunnable: Runnable? = null
     private val fxChipViews = mutableMapOf<String, View>()
     // fullscreen shader effects state
     private var shaderView: ShaderFxView? = null
@@ -1901,7 +1903,11 @@ class MainActivity : Activity() {
             // pinned below it and the track list flexes too. The old fixed
             // 300dp replies box overflowed the column on 1080x2400 with
             // mini-player + tab bar, pushing the input off-screen.
-            col.addView(botSection(source), LinearLayout.LayoutParams(-1, 0, 1.6f).apply {
+            // v0.7.2: guaranteed height for replies+keyboards. Weighted
+            // sharing squeezed the replies scroll to ~0 under the SCAM
+            // banner; the track list is the flexible part instead, so
+            // the input row stays visible even with the keyboard open.
+            col.addView(botSection(source), LinearLayout.LayoutParams(-1, dp(330)).apply {
                 bottomMargin = dp(8)
             })
             col.addView(botInputRow(source), LinearLayout.LayoutParams(-1, -2).apply {
@@ -2603,10 +2609,15 @@ class MainActivity : Activity() {
     private fun chipRow(
         col: LinearLayout, labelRes: Int,
         options: List<Pair<String, String>>, selected: String,
+        descRes: Int = 0,
         onPick: (String) -> Unit
     ) {
         col.addView(text(getString(labelRes), 15f, Th.textPrimary, true)
-            .apply { setPadding(0, dp(16), 0, dp(8)) })
+            .apply { setPadding(0, dp(16), 0, if (descRes != 0) dp(2) else dp(8)) })
+        if (descRes != 0) {
+            col.addView(text(getString(descRes), 12f, Th.textSecondary)
+                .apply { setPadding(0, 0, 0, dp(8)) })
+        }
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         for ((value, label) in options) {
             row.addView(pillButton(label, selected == value) { onPick(value) },
@@ -2644,7 +2655,8 @@ class MainActivity : Activity() {
                 "ring" to getString(R.string.fx_ring),
                 "particles" to getString(R.string.fx_particles)
             ),
-            Store.effectsPreset
+            Store.effectsPreset,
+            descRes = R.string.effects_desc
         ) { v ->
             Store.effectsPreset = v
             Store.save()
@@ -3575,6 +3587,29 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(28) })
         col.addView(secondary)
 
+        // v0.7.2: effects must be findable — a labeled button naming the
+        // active preset, not only a bare expand icon.
+        val fxLabel = when (Store.effectsPreset) {
+            "plasma" -> R.string.fx_plasma
+            "ring" -> R.string.fx_ring
+            "particles" -> R.string.fx_particles
+            else -> R.string.fx_tunnel
+        }
+        val fxBtn = pillButton(
+            getString(R.string.effects_open, getString(fxLabel)), true
+        ) {
+            effectsControlsVisible = true
+            screen = Screen.EFFECTS
+            render()
+        }
+        val fxRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, 0)
+        }
+        fxRow.addView(fxBtn)
+        col.addView(fxRow)
+
         if (waveVisible) {
             val wave = ReactiveWaveView(this).apply {
                 waveEnabled = waveAllowed()
@@ -3603,6 +3638,27 @@ class MainActivity : Activity() {
      * Minimal controls; tap toggles them, Back exits. Battery saver and
      * the animation setting still win: the scene goes static.
      */
+    private fun fxPresetNameRes(value: String): Int = when (value) {
+        "plasma" -> R.string.fx_plasma
+        "ring" -> R.string.fx_ring
+        "particles" -> R.string.fx_particles
+        else -> R.string.fx_tunnel
+    }
+
+    /** Controls show on entry/tap, then fade out; never gone for good. */
+    private fun scheduleEffectsHide() {
+        effectsHideRunnable?.let { handler.removeCallbacks(it) }
+        if (!effectsControlsVisible) return
+        val r = Runnable {
+            if (screen == Screen.EFFECTS && effectsControlsVisible) {
+                effectsControlsVisible = false
+                effectsBottom?.visibility = View.GONE
+            }
+        }
+        effectsHideRunnable = r
+        handler.postDelayed(r, 5000)
+    }
+
     private fun effectsView(): View {
         val t = Playback.current ?: return homeView()
         val frame = FrameLayout(this).apply {
@@ -3615,6 +3671,7 @@ class MainActivity : Activity() {
                 effectsControlsVisible = !effectsControlsVisible
                 effectsBottom?.visibility =
                     if (effectsControlsVisible) View.VISIBLE else View.GONE
+                scheduleEffectsHide()
             }
         }
         // v0.7: own GLSL shader presets (OpenGL ES 2.0, Android 12-safe),
@@ -3678,6 +3735,19 @@ class MainActivity : Activity() {
             t.performer.ifBlank { getString(R.string.unknown_artist) },
             15f, Th.accent, true
         ).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) })
+                val presetLabel = text(
+            getString(R.string.effects_current, getString(fxPresetNameRes(Store.effectsPreset))),
+            14f, Th.textPrimary, true
+        ).apply {
+            gravity = Gravity.CENTER
+            background = rounded(Th.bgElevated, 999, Th.outline)
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        effectsPresetLabel = presetLabel
+        titles.addView(presetLabel, LinearLayout.LayoutParams(-2, -2).apply {
+            topMargin = dp(10)
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
         if (Playback.sleepActive) {
             val sc = text(sleepLabel(), 13f, Th.accent, true)
             sleepChip = sc
@@ -3690,10 +3760,12 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(20), 0, dp(20), dp(28))
             }
-            // Preset switcher: tap a chip, the shader changes live.
-            if (useShader) {
+            // Preset switcher: all four named chips in a 2x2 grid, tap
+            // changes the shader live. Shown even when animation is off
+            // so the effects are discoverable, with an enable button.
+            run {
                 val presets = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
+                    orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     setPadding(0, 0, 0, dp(12))
                 }
@@ -3703,12 +3775,29 @@ class MainActivity : Activity() {
                     "ring" to R.string.fx_ring,
                     "particles" to R.string.fx_particles
                 )
-                for ((value, labelRes) in options) {
-                    presets.addView(
+                var chipRowView: LinearLayout? = null
+                for ((index, pair) in options.withIndex()) {
+                    val (value, labelRes) = pair
+                    if (index % 2 == 0) {
+                        chipRowView = LinearLayout(this).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = Gravity.CENTER
+                        }
+                        presets.addView(chipRowView, LinearLayout.LayoutParams(-2, -2).apply {
+                            bottomMargin = dp(8)
+                        })
+                    }
+                    chipRowView?.addView(
                         pillButton(getString(labelRes), Store.effectsPreset == value) {
                             Store.effectsPreset = value
                             Store.save()
                             shaderView?.preset = value
+                            effectsPresetLabel?.text = getString(
+                                R.string.effects_current, getString(labelRes))
+                            toast(getString(labelRes))
+                            effectsControlsVisible = true
+                            effectsBottom?.visibility = View.VISIBLE
+                            scheduleEffectsHide()
                             // Update chip states in place; do not rebuild
                             // the screen around a live GLSurfaceView.
                             for ((v2, chip) in fxChipViews) {
@@ -3722,10 +3811,20 @@ class MainActivity : Activity() {
                         LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }
                     )
                 }
-                bottom.addView(HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
-                    addView(presets)
-                })
+                bottom.addView(presets)
+                if (Store.themeAnimation == "off") {
+                    bottom.addView(text(getString(R.string.effects_off_hint),
+                        12f, Th.textSecondary).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(0, 0, 0, dp(8))
+                    })
+                    bottom.addView(pillButton(getString(R.string.effects_enable), true) {
+                        Store.themeAnimation = "on"
+                        Store.save()
+                        effectsControlsVisible = true
+                        renderContent()
+                    }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
+                }
             }
             val controls = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -3752,6 +3851,7 @@ class MainActivity : Activity() {
                 .apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
             bottom.visibility = if (effectsControlsVisible) View.VISIBLE else View.GONE
             effectsBottom = bottom
+            scheduleEffectsHide()
             frame.addView(bottom, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
         return frame
@@ -3996,13 +4096,25 @@ class MainActivity : Activity() {
             background = rounded(Th.surface, 20, Th.outline)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        box.addView(text(getString(R.string.bot_replies), 15f, Th.textPrimary, true))
-        box.addView(text(getString(R.string.bot_warning), 12f, Th.textSecondary)
-            .apply { setPadding(0, dp(4), 0, dp(6)) })
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(text(getString(R.string.bot_replies), 15f, Th.textPrimary, true),
+            LinearLayout.LayoutParams(0, -2, 1f))
+        titleRow.addView(pillButton(getString(R.string.bot_latest), false) {
+            botRepliesScroll?.post { botRepliesScroll?.fullScroll(View.FOCUS_DOWN) }
+        })
+        box.addView(titleRow)
+        box.addView(text(getString(R.string.bot_warning), 11f, Th.textSecondary).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, dp(6))
+        })
         // Telegram's own SCAM/FAKE mark, when TDLib reports it.
-        val risk = text("", 13f, Th.error, true).apply {
+        val risk = text("", 12f, Th.error, true).apply {
             background = rounded(Th.bgElevated, 14, Th.error)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
             visibility = View.GONE
         }
         botRiskText = risk
@@ -4015,6 +4127,7 @@ class MainActivity : Activity() {
         botRepliesBox = replies
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = true
+            minimumHeight = dp(170)
             addView(replies, ViewGroup.LayoutParams(-1, -2))
         }
         botRepliesScroll = scroll
@@ -4206,6 +4319,9 @@ class MainActivity : Activity() {
         botRepliesScroll?.post {
             botRepliesScroll?.fullScroll(View.FOCUS_DOWN)
         }
+        botRepliesScroll?.postDelayed({
+            botRepliesScroll?.fullScroll(View.FOCUS_DOWN)
+        }, 120)
     }
 
     /** The source a track came from, for pinning from the player. */

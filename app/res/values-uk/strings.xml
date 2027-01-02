@@ -238,4 +238,10 @@
     <string name="bot_open_link">Відкрити</string>
     <string name="bot_copied">Скопійовано</string>
     <string name="fx_fallback">Шейдерний ефект недоступний на цьому пристрої, показуємо звичайний візуалізатор. Деталі — у діагностичному лозі в Налаштуваннях.</string>
+    <string name="effects_open">✦ Ефекти на весь екран · %1$s</string>
+    <string name="effects_desc">Анімовані шейдерні ефекти під музику на весь екран: Неоновий тунель, Плазмова аврора, Хвильове кільце, Басові частинки. Відкриваються з плеєра кнопкою ефектів.</string>
+    <string name="effects_current">Ефект: %1$s</string>
+    <string name="effects_off_hint">Анімація теми вимкнена, тому ефект статичний.</string>
+    <string name="effects_enable">Увімкнути анімацію</string>
+    <string name="bot_latest">↓ Остання</string>
 </resources>

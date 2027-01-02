@@ -238,4 +238,10 @@
     <string name="bot_open_link">Otwórz</string>
     <string name="bot_copied">Skopiowano</string>
     <string name="fx_fallback">Efekt shaderowy jest niedostępny na tym urządzeniu, pokazujemy zwykły wizualizator. Szczegóły są w dzienniku diagnostycznym w Ustawieniach.</string>
+    <string name="effects_open">✦ Efekty na pełny ekran · %1$s</string>
+    <string name="effects_desc">Animowane efekty shaderowe pod muzykę na pełny ekran: Neonowy tunel, Plazmowa zorza, Falowy pierścień, Basowe cząstki. Otwierasz je z odtwarzacza przyciskiem efektów.</string>
+    <string name="effects_current">Efekt: %1$s</string>
+    <string name="effects_off_hint">Animacja motywu jest wyłączona, więc efekt jest statyczny.</string>
+    <string name="effects_enable">Włącz animację</string>
+    <string name="bot_latest">↓ Ostatnia</string>
 </resources>
