@@ -210,6 +210,33 @@ object AudioLevel {
     @Volatile var updatedAtMs: Long = 0
         private set
 
+    /**
+     * Immutable snapshot for background render threads (v0.7.4).
+     * The GL thread must never touch ExoPlayer/Media3: the user's log
+     * showed IllegalStateException "Player is accessed on the wrong
+     * thread" from drawFrame reading Playback.isPlaying. Spectrum,
+     * level and playing state are published here atomically from the
+     * audio/main threads; renderers read only this snapshot.
+     */
+    data class Snapshot(
+        val rms: Float = 0f, val bass: Float = 0f, val mid: Float = 0f,
+        val high: Float = 0f, val playing: Boolean = false,
+        val updatedAtMs: Long = 0
+    )
+    @Volatile var snapshot: Snapshot = Snapshot()
+        private set
+    @Volatile private var playingSnapshot: Boolean = false
+
+    /** Main thread only (player listener): publish playing state. */
+    fun publishPlaying(playing: Boolean) {
+        playingSnapshot = playing
+        snapshot = snapshot.copy(playing = playing)
+    }
+
+    private fun publishSnapshot() {
+        snapshot = Snapshot(rms, bass, mid, high, playingSnapshot, updatedAtMs)
+    }
+
     val sink = object : TeeAudioProcessor.AudioBufferSink {
         private var encoding: Int = android.media.AudioFormat.ENCODING_PCM_16BIT
         private var sampleRate: Int = 44100
@@ -277,6 +304,7 @@ object AudioLevel {
                     rms = if (level > rms) level else rms * 0.72f + level * 0.28f
                     peak = if (max > peak) max else peak * 0.85f
                     updatedAtMs = System.currentTimeMillis()
+                    publishSnapshot()
                 }
             } catch (_: Throwable) {
             }
@@ -609,6 +637,7 @@ object Playback {
 
     /** Called by the service when playback really starts: local history. */
     internal fun onPlayingChanged(playing: Boolean) {
+        AudioLevel.publishPlaying(playing)
         if (!playing) return
         val t = current ?: return
         val stamp = t.key + "@" + index

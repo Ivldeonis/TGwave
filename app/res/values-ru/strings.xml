@@ -244,4 +244,7 @@
     <string name="effects_off_hint">Анимация темы выключена, поэтому эффект статичный.</string>
     <string name="effects_enable">Включить анимацию</string>
     <string name="bot_latest">↓ Последняя</string>
+    <string name="bot_new_track_hint">Новый трек от бота — смотри в «Треки»</string>
+    <string name="bot_mode_chat">Чат бота</string>
+    <string name="bot_mode_tracks">Треки</string>
 </resources>

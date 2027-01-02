@@ -244,4 +244,7 @@
     <string name="effects_off_hint">Animacja motywu jest wyłączona, więc efekt jest statyczny.</string>
     <string name="effects_enable">Włącz animację</string>
     <string name="bot_latest">↓ Ostatnia</string>
+    <string name="bot_new_track_hint">Nowy utwór od bota — zobacz w „Utwory”</string>
+    <string name="bot_mode_chat">Czat bota</string>
+    <string name="bot_mode_tracks">Utwory</string>
 </resources>

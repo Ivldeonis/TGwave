@@ -244,4 +244,7 @@
     <string name="effects_off_hint">Theme animation is off, so the effect is static.</string>
     <string name="effects_enable">Turn animation on</string>
     <string name="bot_latest">↓ Latest</string>
+    <string name="bot_new_track_hint">New track from the bot — see Tracks</string>
+    <string name="bot_mode_chat">Bot chat</string>
+    <string name="bot_mode_tracks">Tracks</string>
 </resources>

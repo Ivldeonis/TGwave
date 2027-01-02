@@ -139,6 +139,8 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
         colCLoc = GLES20.glGetUniformLocation(program, "uColC")
         val err = GLES20.glGetError()
         if (err != GLES20.GL_NO_ERROR) fail("surfaceCreated gl error $err")
+        else Logg.log("ShaderFx started preset=" +
+            ShaderFxView.PRESETS.getOrElse(presetIndex) { "tunnel" })
       } catch (t: Throwable) {
         fail("surfaceCreated ${t.javaClass.simpleName}: ${t.message}")
       }
@@ -180,14 +182,18 @@ private class FxRenderer(private val fail: (String) -> Unit) : GLSurfaceView.Ren
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             return
         }
-        val fresh = System.currentTimeMillis() - AudioLevel.updatedAtMs < 700
-        val playing = Playback.isPlaying && fresh
+        // v0.7.4: read ONLY the volatile snapshot. Touching the player
+        // from the GL thread crashed with "Player is accessed on the
+        // wrong thread" (user log, preset=particles stage=drawFrame).
+        val snap = AudioLevel.snapshot
+        val fresh = System.currentTimeMillis() - snap.updatedAtMs < 700
+        val playing = snap.playing && fresh
         fun smooth(old: Float, target: Float): Float =
             old + (target - old) * if (target > old) 0.5f else 0.18f
-        smoothLevel = smooth(smoothLevel, if (playing) (AudioLevel.rms * 2.6f).coerceIn(0f, 1f) else 0f)
-        smoothBass = smooth(smoothBass, if (playing) AudioLevel.bass else 0f)
-        smoothMid = smooth(smoothMid, if (playing) AudioLevel.mid else 0f)
-        smoothHigh = smooth(smoothHigh, if (playing) AudioLevel.high else 0f)
+        smoothLevel = smooth(smoothLevel, if (playing) (snap.rms * 2.6f).coerceIn(0f, 1f) else 0f)
+        smoothBass = smooth(smoothBass, if (playing) snap.bass else 0f)
+        smoothMid = smooth(smoothMid, if (playing) snap.mid else 0f)
+        smoothHigh = smooth(smoothHigh, if (playing) snap.high else 0f)
 
         GLES20.glUseProgram(program)
         if (timeLoc >= 0) GLES20.glUniform1f(timeLoc, (SystemClock.uptimeMillis() - startedAt) / 1000f)

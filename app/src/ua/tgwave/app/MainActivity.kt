@@ -132,6 +132,45 @@ class MainActivity : Activity() {
     private var botRiskText: TextView? = null
     private var botBusy: Boolean = false
     private var botDraft: String = ""
+    // v0.7.4: bot screen has two full-height modes, Tracks | Bot chat.
+    // Squeezing replies + input + track list into one column clipped
+    // everything; the user asked to switch between the music list and
+    // the bot chat window instead. Choice is remembered per bot for
+    // the session; default is chat when the bot has inline keyboards
+    // waiting, otherwise tracks.
+    private val botModeBySource = mutableMapOf<String, String>() // tracks|chat
+    private val botModeChosen = mutableSetOf<String>()
+    private var botNewTracks = 0
+    private var botNewReplies = 0
+    private var botTracksSegment: Button? = null
+    private var botChatSegment: Button? = null
+    private var savedTracksPos = 0
+    private var savedTracksTop = 0
+    private var savedBotScrollY = -1
+
+    private fun botMode(source: Source): String =
+        botModeBySource[source.key] ?: "tracks"
+
+    private fun setBotMode(source: Source, mode: String, chosen: Boolean = true) {
+        // Preserve scroll positions and the draft across the switch.
+        tracksListView?.let { lv ->
+            savedTracksPos = lv.firstVisiblePosition
+            savedTracksTop = lv.getChildAt(0)?.top ?: 0
+        }
+        botRepliesScroll?.let { savedBotScrollY = it.scrollY }
+        botModeBySource[source.key] = mode
+        if (chosen) botModeChosen.add(source.key)
+        if (mode == "tracks") botNewTracks = 0 else botNewReplies = 0
+        renderContent()
+    }
+
+    private fun updateBotSegments(source: Source) {
+        val mode = botMode(source)
+        botTracksSegment?.text = getString(R.string.bot_mode_tracks) +
+            if (botNewTracks > 0 && mode != "tracks") "  +$botNewTracks" else ""
+        botChatSegment?.text = getString(R.string.bot_mode_chat) +
+            if (botNewReplies > 0 && mode != "chat") "  +$botNewReplies" else ""
+    }
     private var effectsBottom: View? = null
     private var effectsPresetLabel: TextView? = null
     private var effectsTitleText: TextView? = null
@@ -1473,15 +1512,25 @@ class MainActivity : Activity() {
                         trackAdapter?.notifyDataSetChanged()
                         updateTracksStatus()
                         Logg.log("New track arrived in ${source.title}: ${t.title}")
+                        if (source.kind == SourceKind.BOT && botMode(source) != "tracks") {
+                            botNewTracks++
+                            updateBotSegments(source)
+                            toast(getString(R.string.bot_new_track_hint))
+                        }
                     }
                 }
             }
             if (source.kind == SourceKind.BOT) {
                 botMsgFrom(msg)?.let { bm ->
+                    val isNew = botMessages.none { it.messageId == bm.messageId }
                     botMessages.removeAll { it.messageId == bm.messageId }
                     botMessages.add(bm)
                     while (botMessages.size > 40) botMessages.removeAt(0)
                     if (!bm.outgoing) botBusy = false
+                    if (isNew && !bm.outgoing && botMode(source) != "chat") {
+                        botNewReplies++
+                        updateBotSegments(source)
+                    }
                     renderBotReplies()
                 }
             }
@@ -1528,6 +1577,9 @@ class MainActivity : Activity() {
         scanning = false
         botMessages.clear()
         botBusy = false
+        botNewTracks = 0
+        botNewReplies = 0
+        savedTracksPos = 0; savedTracksTop = 0; savedBotScrollY = -1
         // Opening clears the badge; the baseline total is set on first page.
         Store.markOpened(source, -1)
         screen = Screen.TRACKS
@@ -1843,6 +1895,49 @@ class MainActivity : Activity() {
         })
         col.addView(header)
 
+        // v0.7.4: bot sources switch between full-height Tracks and
+        // full-height Bot chat instead of squeezing both into one
+        // clipped column. Non-bots keep the plain track list.
+        val botChatMode = isBotSource && botMode(source) == "chat"
+        if (isBotSource) {
+            val segment = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, dp(10), 0, dp(4))
+            }
+            val tracksBtn = pillButton(
+                getString(R.string.bot_mode_tracks) +
+                    if (botNewTracks > 0 && botChatMode) "  +$botNewTracks" else "",
+                !botChatMode
+            ) { if (botChatMode) setBotMode(source, "tracks") }
+            val chatBtn = pillButton(
+                getString(R.string.bot_mode_chat) +
+                    if (botNewReplies > 0 && !botChatMode) "  +$botNewReplies" else "",
+                botChatMode
+            ) { if (!botChatMode) setBotMode(source, "chat") }
+            botTracksSegment = tracksBtn
+            botChatSegment = chatBtn
+            segment.addView(tracksBtn, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+                rightMargin = dp(8)
+            })
+            segment.addView(chatBtn, LinearLayout.LayoutParams(0, dp(44), 1f))
+            col.addView(segment)
+        }
+        if (botChatMode) {
+            col.addView(botSection(source), LinearLayout.LayoutParams(-1, 0, 1f).apply {
+                topMargin = dp(6); bottomMargin = dp(8)
+            })
+            col.addView(botInputRow(source), LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(8)
+            })
+            // Restore chat scroll if the user had scrolled up; a fresh
+            // entry (savedBotScrollY < 0) lands on the latest reply.
+            if (savedBotScrollY >= 0) {
+                val y = savedBotScrollY
+                botRepliesScroll?.post { botRepliesScroll?.scrollTo(0, y) }
+            }
+            return col
+        }
+
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, if (isBotSource) dp(6) else dp(12), 0, if (isBotSource) dp(6) else dp(10))
@@ -1923,25 +2018,6 @@ class MainActivity : Activity() {
         col.addView(status)
 
         val isBot = source.kind == SourceKind.BOT
-        if (isBot) {
-            // v0.7.1: replies box is flexible (weight), the input row is
-            // pinned below it and the track list flexes too. The old fixed
-            // 300dp replies box overflowed the column on 1080x2400 with
-            // mini-player + tab bar, pushing the input off-screen.
-            // v0.7.2: guaranteed height for replies+keyboards. Weighted
-            // sharing squeezed the replies scroll to ~0 under the SCAM
-            // banner; the track list is the flexible part instead, so
-            // the input row stays visible even with the keyboard open.
-            // v0.7.3: replies flex with a floor, input fixed below,
-            // tracks flex. Fixed 330dp pushed input off-screen.
-            col.addView(botSection(source), LinearLayout.LayoutParams(-1, 0, 1.15f).apply {
-                bottomMargin = dp(8)
-            })
-            col.addView(botInputRow(source), LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(8)
-            })
-        }
-
         val adapter = TrackAdapter(tracks)
         trackAdapter = adapter
         val list = ListView(this).apply {
@@ -2005,7 +2081,10 @@ class MainActivity : Activity() {
         frame.addView(jumps, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END).apply {
             setMargins(0, 0, dp(4), 0)
         })
-        col.addView(frame, LinearLayout.LayoutParams(-1, 0, if (isBot) 0.85f else 1f))
+        col.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (isBot && savedTracksPos > 0) {
+            list.post { list.setSelectionFromTop(savedTracksPos, savedTracksTop) }
+        }
         updateTracksStatus()
         updatePositionLabel()
         return col
@@ -4129,6 +4208,16 @@ class MainActivity : Activity() {
             botMessages.clear()
             botMessages.addAll(msgs.takeLast(40))
             botBusy = false
+            // Default mode: chat when inline keyboards are waiting and
+            // the user has not chosen a mode for this bot this session.
+            if (source.key !in botModeChosen &&
+                msgs.any { !it.outgoing && it.buttons.isNotEmpty() } &&
+                botMode(source) != "chat" && screen == Screen.TRACKS
+            ) {
+                botModeBySource[source.key] = "chat"
+                renderContent()
+                return@send
+            }
             renderBotReplies()
         }
         Td.fetchBotRisk(source.chatId) { risk ->
