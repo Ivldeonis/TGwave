@@ -137,6 +137,8 @@ object Store {
     val selectedFolderIds = mutableSetOf<Int>()
     // v0.6 player settings (one place in Settings).
     var visualizerType: String = "bars" // bars | line | ring | off
+    // v0.7 fullscreen shader preset: tunnel | plasma | ring | particles.
+    var effectsPreset: String = "tunnel"
     var showWave: Boolean = true
     var showSourceChip: Boolean = true
     var playbackSpeed: Float = 1f
@@ -320,6 +322,8 @@ object Store {
                 playlists.forEach { pl -> pl.tracks.forEach {
                     if (it.fileId != 0) knownTracks[it.fileId] = it } }
                 visualizerType = root.optString("visualizerType", "bars")
+                effectsPreset = root.optString("effectsPreset", "tunnel")
+                    .takeIf { it in setOf("tunnel", "plasma", "ring", "particles") } ?: "tunnel"
                 showWave = root.optBoolean("showWave", true)
                 showSourceChip = root.optBoolean("showSourceChip", true)
                 playbackSpeed = Logic.clampSpeed(root.optDouble("playbackSpeed", 1.0).toFloat())
@@ -396,7 +400,7 @@ object Store {
             cacheLimitBytes, pinFavorites, language, languageChosen, themeId, themeAnimation,
             themeResetV04, cacheMode, cacheCleanupV04Done, showGroups, showChannels, showBots,
             showPrivate, showSaved, visualizerType, showWave, showSourceChip, playbackSpeed,
-            defaultRepeat, defaultShuffle
+            defaultRepeat, defaultShuffle, effectsPreset
         )
         saveExecutor.execute { writeLibrary(snap, scalars) }
     }
@@ -436,6 +440,7 @@ object Store {
             root.put("visualizerType", v[14]); root.put("showWave", v[15])
             root.put("showSourceChip", v[16]); root.put("playbackSpeed", (v[17] as Float).toDouble())
             root.put("defaultRepeat", v[18]); root.put("defaultShuffle", v[19])
+            root.put("effectsPreset", v[20])
             root.put("selectedFolderIds", JSONArray(snap.folders.toList()))
             // knownTracks only feeds cache cleanup: no minithumbnails on disk.
             root.put("knownTracks", JSONArray().also { a ->
@@ -668,6 +673,14 @@ object Td : Client.ResultHandler {
                 main.post { messageListeners.forEach { it(m) } }
             }
             is TdApi.UpdateMessageContent -> {
+                send(TdApi.GetMessage(result.chatId, result.messageId)) { r ->
+                    if (r is TdApi.Message) messageListeners.forEach { it(r) }
+                }
+            }
+            // Bots edit the inline keyboard in place (search results,
+            // pagination). Without this update the buttons never appear
+            // or never change — the v0.6 bot gap from the user screenshot.
+            is TdApi.UpdateMessageEdited -> {
                 send(TdApi.GetMessage(result.chatId, result.messageId)) { r ->
                     if (r is TdApi.Message) messageListeners.forEach { it(r) }
                 }
@@ -1064,15 +1077,56 @@ object Td : Client.ResultHandler {
         }
     }
 
-    /** Press a bot inline callback button. Callback: error text or null. */
-    fun pressBotButton(chatId: Long, messageId: Long, data: ByteArray, cb: (String?) -> Unit) {
+    /**
+     * Press a bot inline callback button. Callback gets
+     * (answerText, urlToOpen, errorText); exactly one path is meaningful.
+     * The bot may answer with a toast/alert text and/or a URL.
+     */
+    fun pressBotButton(
+        chatId: Long, messageId: Long, data: ByteArray,
+        cb: (String?, String?, String?) -> Unit
+    ) {
         send(TdApi.GetCallbackQueryAnswer(chatId, messageId, TdApi.CallbackQueryPayloadData(data))) { r ->
             when (r) {
-                is TdApi.CallbackQueryAnswer -> cb(r.text?.takeIf { it.isNotBlank() })
-                is TdApi.Error -> cb(humanError(r))
-                else -> cb(null)
+                is TdApi.CallbackQueryAnswer -> cb(
+                    r.text?.takeIf { it.isNotBlank() },
+                    r.url?.takeIf { it.isNotBlank() },
+                    null
+                )
+                is TdApi.Error -> cb(null, null, humanError(r))
+                else -> cb(null, null, null)
             }
         }
+    }
+
+    /**
+     * Telegram's own SCAM/FAKE mark for a bot chat, if TDLib reports it.
+     * Callback: "scam", "fake" or null. Fetches chat/user if not cached.
+     */
+    fun fetchBotRisk(chatId: Long, cb: (String?) -> Unit) {
+        fun riskOf(user: TdApi.User?): String? {
+            val v = user?.verificationStatus ?: return null
+            return when {
+                v.isScam -> "scam"
+                v.isFake -> "fake"
+                else -> null
+            }
+        }
+        fun withChat(chat: TdApi.Chat?) {
+            val type = chat?.type as? TdApi.ChatTypePrivate
+            if (type == null) { cb(null); return }
+            val cached = synchronized(users) { users[type.userId] }
+            if (cached != null) { cb(riskOf(cached)); return }
+            send(TdApi.GetUser(type.userId)) { r ->
+                if (r is TdApi.User) {
+                    synchronized(users) { users[r.id] = r }
+                    cb(riskOf(r))
+                } else cb(null)
+            }
+        }
+        val cachedChat = synchronized(chats) { chats[chatId] }
+        if (cachedChat != null) withChat(cachedChat)
+        else send(TdApi.GetChat(chatId)) { r -> withChat(r as? TdApi.Chat) }
     }
 
     fun str(resId: Int, vararg args: Any): String = appCtx.getString(resId, *args)

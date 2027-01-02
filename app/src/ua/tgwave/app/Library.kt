@@ -127,6 +127,7 @@ object Backup {
                 .put("themeId", Store.themeId)
                 .put("themeAnimation", Store.themeAnimation)
                 .put("visualizerType", Store.visualizerType)
+                .put("effectsPreset", Store.effectsPreset)
                 .put("showWave", Store.showWave)
                 .put("showSourceChip", Store.showSourceChip)
                 .put("playbackSpeed", Store.playbackSpeed.toDouble())
@@ -256,6 +257,8 @@ object Backup {
             if (anim in setOf("on", "reduced", "off")) Store.themeAnimation = anim
             val viz = st.optString("visualizerType")
             if (viz in setOf("bars", "line", "ring", "off")) Store.visualizerType = viz
+            val fx = st.optString("effectsPreset")
+            if (fx in setOf("tunnel", "plasma", "ring", "particles")) Store.effectsPreset = fx
             if (st.has("showWave")) Store.showWave = st.optBoolean("showWave", true)
             if (st.has("showSourceChip")) Store.showSourceChip = st.optBoolean("showSourceChip", true)
             if (st.has("playbackSpeed")) {

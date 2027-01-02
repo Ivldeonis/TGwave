@@ -198,41 +198,77 @@ object AudioLevel {
         private set
     @Volatile var peak: Float = 0f
         private set
+    /** Spectrum summary of our own PCM (v0.7): bass/mid/high, 0..1. */
+    @Volatile var bass: Float = 0f
+        private set
+    @Volatile var mid: Float = 0f
+        private set
+    @Volatile var high: Float = 0f
+        private set
+    @Volatile var bands: FloatArray = FloatArray(24)
+        private set
     @Volatile var updatedAtMs: Long = 0
         private set
 
     val sink = object : TeeAudioProcessor.AudioBufferSink {
         private var encoding: Int = android.media.AudioFormat.ENCODING_PCM_16BIT
+        private var sampleRate: Int = 44100
+        private var channels: Int = 2
+        // Mono accumulation for the FFT; 1024 samples ~23 ms at 44.1 kHz.
+        private val mono = FloatArray(1024)
+        private var monoPos = 0
+        private var frameSum = 0f
+        private var frameCount = 0
+
         override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
             this.encoding = encoding
+            if (sampleRateHz > 0) sampleRate = sampleRateHz
+            if (channelCount > 0) channels = channelCount
+            monoPos = 0; frameSum = 0f; frameCount = 0
         }
+
+        private fun feed(v: Float) {
+            frameSum += v
+            if (++frameCount >= channels) {
+                mono[monoPos++] = frameSum / channels
+                frameSum = 0f; frameCount = 0
+                if (monoPos >= mono.size) {
+                    monoPos = 0
+                    val fresh = Logic.bandLevels(mono, sampleRate, 24)
+                    val old = bands
+                    val merged = FloatArray(fresh.size) { i ->
+                        val o = old.getOrElse(i) { 0f }
+                        if (fresh[i] > o) fresh[i] else o * 0.72f + fresh[i] * 0.28f
+                    }
+                    bands = merged
+                    val (b, m, h) = Logic.bassMidHigh(merged)
+                    bass = b; mid = m; high = h
+                }
+            }
+        }
+
         override fun handleBuffer(buffer: ByteBuffer) {
             try {
                 val dup = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
                 var sum = 0.0
                 var count = 0
                 var max = 0f
+                fun accept(v: Float) {
+                    sum += (v * v).toDouble(); count++
+                    val a = kotlin.math.abs(v); if (a > max) max = a
+                    feed(v)
+                }
                 when (encoding) {
                     android.media.AudioFormat.ENCODING_PCM_FLOAT -> {
-                        while (dup.remaining() >= 4) {
-                            val v = dup.float
-                            sum += (v * v).toDouble(); count++
-                            val a = kotlin.math.abs(v); if (a > max) max = a
-                        }
+                        while (dup.remaining() >= 4) accept(dup.float)
                     }
                     android.media.AudioFormat.ENCODING_PCM_8BIT -> {
                         while (dup.hasRemaining()) {
-                            val v = (dup.get().toInt() and 0xFF) / 128f - 1f
-                            sum += (v * v).toDouble(); count++
-                            val a = kotlin.math.abs(v); if (a > max) max = a
+                            accept((dup.get().toInt() and 0xFF) / 128f - 1f)
                         }
                     }
                     else -> { // PCM 16-bit, the normal case
-                        while (dup.remaining() >= 2) {
-                            val v = dup.short / 32768f
-                            sum += (v * v).toDouble(); count++
-                            val a = kotlin.math.abs(v); if (a > max) max = a
-                        }
+                        while (dup.remaining() >= 2) accept(dup.short / 32768f)
                     }
                 }
                 if (count > 0) {

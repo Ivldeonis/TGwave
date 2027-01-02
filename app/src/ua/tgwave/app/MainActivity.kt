@@ -116,13 +116,23 @@ class MainActivity : Activity() {
     private var scanCancelled = false
     private var scanStatus: TextView? = null
     private var scanCancelBtn: View? = null
-    // bot state
+    // bot state (v0.7: full inline keyboards under each message)
+    private data class BotButton(
+        val label: String, val kind: String, // callback|url|copy|disabled|unsupported
+        val data: ByteArray? = null, val url: String? = null, val copyText: String? = null
+    )
     private data class BotMsg(
         val messageId: Long, val text: String, val outgoing: Boolean,
-        val buttons: List<List<Pair<String, TdApi.InlineKeyboardButtonType>>> = emptyList()
+        val buttons: List<List<BotButton>> = emptyList()
     )
     private val botMessages = mutableListOf<BotMsg>()
     private var botRepliesBox: LinearLayout? = null
+    private var botRepliesScroll: ScrollView? = null
+    private var botRiskText: TextView? = null
+    private var botBusy: Boolean = false
+    // fullscreen shader effects state
+    private var shaderView: ShaderFxView? = null
+    private var shaderFailed: Boolean = false
     private var roomsGroup: Source? = null
     private var roomsList: List<Source> = emptyList()
     private var roomsLoading = false
@@ -280,12 +290,14 @@ class MainActivity : Activity() {
     override fun onPause() {
         // No theme animation while the app is in the background.
         if (::bgView.isInitialized) bgView.animating = false
+        shaderView?.onPause()
         Playback.persist()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
+        if (screen == Screen.EFFECTS) shaderView?.onResume()
         if (::bgView.isInitialized) updateBackgroundMode()
     }
 
@@ -1423,7 +1435,8 @@ class MainActivity : Activity() {
                 botMsgFrom(msg)?.let { bm ->
                     botMessages.removeAll { it.messageId == bm.messageId }
                     botMessages.add(bm)
-                    while (botMessages.size > 30) botMessages.removeAt(0)
+                    while (botMessages.size > 40) botMessages.removeAt(0)
+                    if (!bm.outgoing) botBusy = false
                     renderBotReplies()
                 }
             }
@@ -1469,6 +1482,7 @@ class MainActivity : Activity() {
         loadAllActive = false
         scanning = false
         botMessages.clear()
+        botBusy = false
         // Opening clears the badge; the baseline total is set on first page.
         Store.markOpened(source, -1)
         screen = Screen.TRACKS
@@ -2586,6 +2600,20 @@ class MainActivity : Activity() {
             renderContent()
         }
         chipRow(
+            col, R.string.effects_preset,
+            listOf(
+                "tunnel" to getString(R.string.fx_tunnel),
+                "plasma" to getString(R.string.fx_plasma),
+                "ring" to getString(R.string.fx_ring),
+                "particles" to getString(R.string.fx_particles)
+            ),
+            Store.effectsPreset
+        ) { v ->
+            Store.effectsPreset = v
+            Store.save()
+            renderContent()
+        }
+        chipRow(
             col, R.string.theme_animation,
             listOf(
                 "on" to getString(R.string.anim_on),
@@ -3548,13 +3576,31 @@ class MainActivity : Activity() {
                 renderContent()
             }
         }
-        val wave = ReactiveWaveView(this).apply {
-            waveEnabled = waveAllowed()
-            mode = if (Store.visualizerType == "off") "bars" else Store.visualizerType
+        // v0.7: own GLSL shader presets (OpenGL ES 2.0, Android 12-safe),
+        // driven by bass/mid/high from our own PCM pipeline. Reduced/off
+        // or battery saver -> static frame; GL failure -> Canvas wave.
+        val useShader = !shaderFailed && Store.themeAnimation != "off"
+        if (useShader) {
+            val gl = shaderView ?: ShaderFxView(this).also { v ->
+                v.onFailure = {
+                    shaderFailed = true
+                    if (screen == Screen.EFFECTS) renderContent()
+                }
+                shaderView = v
+            }
+            (gl.parent as? ViewGroup)?.removeView(gl)
+            gl.preset = Store.effectsPreset
+            gl.animating = ambientAllowed()
+            frame.addView(gl, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            val wave = ReactiveWaveView(this).apply {
+                waveEnabled = waveAllowed()
+                mode = if (Store.visualizerType == "off") "bars" else Store.visualizerType
+            }
+            frame.addView(wave, FrameLayout.LayoutParams(-1, -1).apply {
+                setMargins(dp(16), dp(90), dp(16), dp(150))
+            })
         }
-        frame.addView(wave, FrameLayout.LayoutParams(-1, -1).apply {
-            setMargins(dp(16), dp(90), dp(16), dp(150))
-        })
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -3580,6 +3626,35 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 setPadding(dp(20), 0, dp(20), dp(28))
+            }
+            // Preset switcher: tap a chip, the shader changes live.
+            if (useShader) {
+                val presets = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, dp(12))
+                }
+                val options = listOf(
+                    "tunnel" to R.string.fx_tunnel,
+                    "plasma" to R.string.fx_plasma,
+                    "ring" to R.string.fx_ring,
+                    "particles" to R.string.fx_particles
+                )
+                for ((value, labelRes) in options) {
+                    presets.addView(
+                        pillButton(getString(labelRes), Store.effectsPreset == value) {
+                            Store.effectsPreset = value
+                            Store.save()
+                            shaderView?.preset = value
+                            renderContent()
+                        },
+                        LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) }
+                    )
+                }
+                bottom.addView(HorizontalScrollView(this).apply {
+                    isHorizontalScrollBarEnabled = false
+                    addView(presets)
+                })
             }
             val controls = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -3760,28 +3835,85 @@ class MainActivity : Activity() {
         step(0)
     }
 
-    // ---------- writing to bots (v0.6) ----------
+    // ---------- writing to bots (v0.6) + inline keyboards (v0.7) ----------
+    /**
+     * Some bots only give music through interaction: you send a query,
+     * the bot answers with an inline keyboard of tracks, a tap on a
+     * button makes it send the audio. v0.6 showed reply text but the
+     * keyboard was effectively invisible (only the latest message, pill
+     * rows in a horizontal scroll, edited markups ignored). v0.7 renders
+     * every message's keyboard full-width under that message, like
+     * Telegram, and handles edited markups via UpdateMessageEdited.
+     * Nothing is ever pressed or sent automatically.
+     */
     private fun botMsgFrom(msg: TdApi.Message): BotMsg? {
-        val text = when (val c = msg.content) {
-            is TdApi.MessageText -> c.text?.text ?: ""
-            is TdApi.MessageAudio -> "♪ " + (c.audio.title ?: c.audio.fileName ?: "Audio")
-            else -> return null
-        }
         val markup = msg.replyMarkup as? TdApi.ReplyMarkupInlineKeyboard
         val buttons = markup?.rows?.map { row ->
-            row.map { btn -> (btn.text ?: "") to btn.type }
+            row.map { btn ->
+                val type = btn.type
+                BotButton(
+                    label = btn.text ?: "",
+                    kind = Logic.botButtonKind(type.javaClass.simpleName),
+                    data = (type as? TdApi.InlineKeyboardButtonTypeCallback)?.data,
+                    url = (type as? TdApi.InlineKeyboardButtonTypeUrl)?.url,
+                    copyText = (type as? TdApi.InlineKeyboardButtonTypeCopyText)?.text
+                )
+            }
+        }?.let { rows ->
+            val labels = Logic.botButtonRows(rows.map { r -> r.map { it.label } })
+            // Rebuild keeping button objects, dropping blank labels/rows.
+            rows.map { r -> r.filter { it.label.isNotBlank() } }
+                .filter { it.isNotEmpty() }
+                .also { check(it.size == labels.size || labels.isEmpty()) }
         } ?: emptyList()
-        return BotMsg(msg.id, text, msg.isOutgoing, buttons)
+        val text = when (val c = msg.content) {
+            is TdApi.MessageText -> c.text?.text ?: ""
+            is TdApi.MessageAudio -> "♪ " + listOfNotNull(
+                c.audio.title?.takeIf { it.isNotBlank() },
+                c.audio.performer?.takeIf { it.isNotBlank() }
+            ).joinToString(" — ").ifBlank { c.audio.fileName ?: "Audio" }
+            is TdApi.MessagePhoto -> c.caption?.text ?: ""
+            is TdApi.MessageDocument -> c.caption?.text
+                ?: c.document.fileName ?: ""
+            is TdApi.MessageVideo -> c.caption?.text ?: ""
+            is TdApi.MessageAnimation -> c.caption?.text ?: ""
+            is TdApi.MessageVoiceNote -> c.caption?.text ?: ""
+            is TdApi.MessageSticker -> c.sticker.emoji ?: ""
+            else -> ""
+        }
+        if (text.isBlank() && buttons.isEmpty()) return null
+        return BotMsg(
+            msg.id,
+            text.ifBlank { getString(R.string.bot_choose) },
+            msg.isOutgoing,
+            buttons
+        )
     }
 
     private fun loadBotHistory(source: Source) {
-        Td.send(TdApi.GetChatHistory(source.chatId, 0, 0, 30, false)) { r ->
+        Td.send(TdApi.GetChatHistory(source.chatId, 0, 0, 50, false)) { r ->
             if (r !is TdApi.Messages) return@send
             if (currentSource?.key != source.key) return@send
             val msgs = r.messages.toList().reversed().mapNotNull { botMsgFrom(it) }
             botMessages.clear()
-            botMessages.addAll(msgs.takeLast(30))
+            botMessages.addAll(msgs.takeLast(40))
+            botBusy = false
             renderBotReplies()
+        }
+        Td.fetchBotRisk(source.chatId) { risk ->
+            if (currentSource?.key != source.key) return@fetchBotRisk
+            val label = botRiskText ?: return@fetchBotRisk
+            when (risk) {
+                "scam" -> {
+                    label.text = getString(R.string.bot_scam_warning)
+                    label.visibility = View.VISIBLE
+                }
+                "fake" -> {
+                    label.text = getString(R.string.bot_fake_warning)
+                    label.visibility = View.VISIBLE
+                }
+                else -> label.visibility = View.GONE
+            }
         }
     }
 
@@ -3793,10 +3925,27 @@ class MainActivity : Activity() {
         }
         box.addView(text(getString(R.string.bot_replies), 15f, Th.textPrimary, true))
         box.addView(text(getString(R.string.bot_warning), 12f, Th.textSecondary)
-            .apply { setPadding(0, dp(4), 0, dp(10)) })
+            .apply { setPadding(0, dp(4), 0, dp(6)) })
+        // Telegram's own SCAM/FAKE mark, when TDLib reports it.
+        val risk = text("", 13f, Th.error, true).apply {
+            background = rounded(Th.bgElevated, 14, Th.error)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            visibility = View.GONE
+        }
+        botRiskText = risk
+        box.addView(risk, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(8)
+        })
+        // Replies scroll inside a bounded box so the input row and the
+        // track list stay reachable (v0.6 let the box eat the screen).
         val replies = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         botRepliesBox = replies
-        box.addView(replies)
+        val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            addView(replies, ViewGroup.LayoutParams(-1, -2))
+        }
+        botRepliesScroll = scroll
+        box.addView(scroll, LinearLayout.LayoutParams(-1, dp(300)))
         val inputRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -3808,19 +3957,25 @@ class MainActivity : Activity() {
         })
         inputRow.addView(primaryButton(getString(R.string.bot_send)) {
             val text = input.text.toString().trim()
-            if (text.isEmpty()) return@primaryButton
+            if (text.isEmpty() || botBusy) return@primaryButton
             input.setText("")
+            botBusy = true
+            renderBotReplies()
             Td.sendBotText(source.chatId, text) { error ->
-                if (error != null) toast(error)
-                else {
-                    toast(getString(R.string.bot_sent))
-                    // Replies arrive via UpdateNewMessage; this is a
-                    // fallback refresh in case an update was missed.
-                    handler.postDelayed({
-                        if (currentSource?.key == source.key && screen == Screen.TRACKS) {
-                            loadBotHistory(source)
-                        }
-                    }, 2500)
+                if (error != null) {
+                    botBusy = false
+                    toast(error)
+                    renderBotReplies()
+                } else {
+                    // Replies arrive via updates; fallback refreshes in
+                    // case an update was missed while syncing.
+                    for (delay in listOf(1200L, 3000L)) {
+                        handler.postDelayed({
+                            if (currentSource?.key == source.key && screen == Screen.TRACKS) {
+                                loadBotHistory(source)
+                            }
+                        }, delay)
+                    }
                 }
             }
         }, LinearLayout.LayoutParams(-2, -2))
@@ -3829,17 +3984,67 @@ class MainActivity : Activity() {
         return box
     }
 
+    private fun openUrlConfirm(url: String) {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.bot_open_link_title)
+            .setMessage(url)
+            .setPositiveButton(R.string.bot_open_link) { _, _ ->
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }.onFailure { toast(getString(R.string.bot_button_unsupported)) }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun pressBotInline(source: Source, msg: BotMsg, btn: BotButton) {
+        if (botBusy) return
+        when (btn.kind) {
+            "callback" -> {
+                val data = btn.data ?: return
+                botBusy = true
+                renderBotReplies()
+                Td.pressBotButton(source.chatId, msg.messageId, data) { answer, url, error ->
+                    botBusy = false
+                    when {
+                        error != null -> toast(error)
+                        !url.isNullOrBlank() -> openUrlConfirm(url)
+                        !answer.isNullOrBlank() -> toast(answer)
+                    }
+                    renderBotReplies()
+                    // The bot now edits the keyboard or sends audio;
+                    // updates handle it live, these are fallbacks.
+                    for (delay in listOf(900L, 2500L)) {
+                        handler.postDelayed({
+                            if (currentSource?.key == source.key && screen == Screen.TRACKS) {
+                                loadBotHistory(source)
+                            }
+                        }, delay)
+                    }
+                }
+            }
+            "url" -> btn.url?.let { openUrlConfirm(it) }
+                ?: toast(getString(R.string.bot_button_unsupported))
+            "copy" -> {
+                btn.copyText?.let { copyToClipboard(it) }
+                toast(getString(R.string.bot_copied))
+            }
+            "disabled" -> Unit
+            else -> toast(getString(R.string.bot_button_unsupported))
+        }
+    }
+
     private fun renderBotReplies() {
         val box = botRepliesBox ?: return
         val source = currentSource ?: return
         box.removeAllViews()
-        val visible = botMessages.takeLast(6)
-        if (visible.isEmpty()) {
+        val visible = botMessages.takeLast(14)
+        if (visible.isEmpty() && !botBusy) {
             box.addView(text(getString(R.string.bot_no_replies), 13f, Th.textSecondary))
             return
         }
         for (msg in visible) {
-            val bubble = text(msg.text.take(600), 13f,
+            val bubble = text(msg.text.take(900), 13f,
                 if (msg.outgoing) Th.accent else Th.textPrimary)
             bubble.background = rounded(
                 if (msg.outgoing) Th.accentSoft else Th.bgElevated, 16,
@@ -3852,43 +4057,58 @@ class MainActivity : Activity() {
             }
             row.addView(bubble, LinearLayout.LayoutParams(-2, -2))
             box.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
-                bottomMargin = dp(6)
+                bottomMargin = if (msg.buttons.isEmpty()) dp(6) else dp(4)
             })
-        }
-        // Inline buttons of the latest bot message.
-        val latest = botMessages.lastOrNull { !it.outgoing && it.buttons.isNotEmpty() }
-        if (latest != null) {
-            for (buttonRow in latest.buttons) {
-                val row = LinearLayout(this).apply {
+            // Inline keyboard of THIS message, full-width rows like
+            // Telegram: track lists are one long button per row and
+            // must be readable and tappable, not pills in a side scroll.
+            for (buttonRow in msg.buttons) {
+                val btnRow = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding(0, dp(4), 0, 0)
                 }
-                for ((label, type) in buttonRow) {
-                    row.addView(pillButton(label.take(40), false) {
-                        when (type) {
-                            is TdApi.InlineKeyboardButtonTypeCallback ->
-                                Td.pressBotButton(source.chatId, latest.messageId, type.data) { answer ->
-                                    if (!answer.isNullOrBlank()) toast(answer)
-                                    handler.postDelayed({
-                                        if (currentSource?.key == source.key &&
-                                            screen == Screen.TRACKS
-                                        ) loadBotHistory(source)
-                                    }, 1500)
-                                }
-                            is TdApi.InlineKeyboardButtonTypeUrl -> {
-                                runCatching {
-                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(type.url)))
-                                }.onFailure { toast(getString(R.string.bot_button_unsupported)) }
-                            }
-                            else -> toast(getString(R.string.bot_button_unsupported))
-                        }
-                    }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+                for (btn in buttonRow) {
+                    val b = Button(this).apply {
+                        text = btn.label
+                        isAllCaps = false
+                        textSize = 13f
+                        maxLines = 2
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = Gravity.CENTER
+                        setTextColor(
+                            if (btn.kind == "disabled") Th.textDisabled else Th.accent
+                        )
+                        background = rounded(Th.surfaceVariant, 12, Th.outline)
+                        minHeight = dp(44)
+                        minimumHeight = dp(44)
+                        setPadding(dp(10), dp(6), dp(10), dp(6))
+                        isEnabled = btn.kind != "disabled" && !botBusy
+                        alpha = if (botBusy) 0.55f else 1f
+                        setOnClickListener { pressBotInline(source, msg, btn) }
+                    }
+                    btnRow.addView(b, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        rightMargin = dp(6)
+                    })
                 }
-                box.addView(HorizontalScrollView(this).apply {
-                    isHorizontalScrollBarEnabled = false
-                    addView(row)
+                box.addView(btnRow, LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(6)
                 })
             }
+        }
+        if (botBusy) {
+            val waiting = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(4), 0, dp(4))
+            }
+            waiting.addView(ProgressBar(this).apply {
+                isIndeterminate = true
+            }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { rightMargin = dp(10) })
+            waiting.addView(text(getString(R.string.bot_waiting), 13f, Th.textSecondary))
+            box.addView(waiting)
+        }
+        // Keep the newest reply/keyboard in view.
+        botRepliesScroll?.post {
+            botRepliesScroll?.fullScroll(View.FOCUS_DOWN)
         }
     }
 

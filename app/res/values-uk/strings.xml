@@ -225,4 +225,16 @@
     <string name="loading_pages">Завантажую треки… %1$d / %2$d</string>
     <string name="tracks_loaded_of">Завантажено %1$d з %2$d</string>
     <string name="from_cache">Показано з локального кешу, оновлюю…</string>
+    <string name="effects_preset">Ефект на весь екран</string>
+    <string name="fx_tunnel">Неоновий тунель</string>
+    <string name="fx_plasma">Плазмова аврора</string>
+    <string name="fx_ring">Хвильове кільце</string>
+    <string name="fx_particles">Басові частинки</string>
+    <string name="bot_choose">Обери:</string>
+    <string name="bot_waiting">Чекаємо відповідь бота…</string>
+    <string name="bot_scam_warning">⚠ Telegram позначає цього бота як SCAM. Не надсилай йому гроші, коди чи особисті дані.</string>
+    <string name="bot_fake_warning">⚠ Telegram позначає цього бота як FAKE. Не надсилай йому гроші, коди чи особисті дані.</string>
+    <string name="bot_open_link_title">Відкрити посилання від бота?</string>
+    <string name="bot_open_link">Відкрити</string>
+    <string name="bot_copied">Скопійовано</string>
 </resources>
