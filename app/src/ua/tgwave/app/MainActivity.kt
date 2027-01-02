@@ -116,6 +116,7 @@ class MainActivity : Activity() {
     private var scanCancelled = false
     private var scanStatus: TextView? = null
     private var scanCancelBtn: View? = null
+    private var scanRowView: View? = null
     // bot state (v0.7: full inline keyboards under each message)
     private data class BotButton(
         val label: String, val kind: String, // callback|url|copy|disabled|unsupported
@@ -133,6 +134,14 @@ class MainActivity : Activity() {
     private var botDraft: String = ""
     private var effectsBottom: View? = null
     private var effectsPresetLabel: TextView? = null
+    private var effectsTitleText: TextView? = null
+    private var effectsArtistText: TextView? = null
+
+    private fun updateEffectsTitles() {
+        val t = Playback.current ?: return
+        effectsTitleText?.text = t.title
+        effectsArtistText?.text = t.performer.ifBlank { getString(R.string.unknown_artist) }
+    }
     private var effectsHideRunnable: Runnable? = null
     private val fxChipViews = mutableMapOf<String, View>()
     // fullscreen shader effects state
@@ -256,7 +265,9 @@ class MainActivity : Activity() {
             val act = currentActivity ?: return@add
             act.runOnUiThread {
                 act.renderMiniPlayer()
-                if (act.screen == Screen.PLAYER || act.screen == Screen.EFFECTS) act.renderContent()
+                if (act.screen == Screen.PLAYER) act.renderContent()
+                // EFFECTS: never rebuild around a live GLSurfaceView.
+                if (act.screen == Screen.EFFECTS) act.updateEffectsTitles()
                 if (act.screen == Screen.SOURCES) act.refreshContinue()
                 if (act.screen == Screen.TRACKS || act.screen == Screen.PLAYLIST_TRACKS) {
                     act.trackAdapter?.notifyDataSetChanged()
@@ -326,6 +337,9 @@ class MainActivity : Activity() {
     /** Animation runs only on the full player / effects screen. */
     private fun updateBackgroundMode() {
         val playerScreen = screen == Screen.PLAYER || screen == Screen.EFFECTS
+        // GLSurfaceView surface sits below the window; the opaque
+        // theme background would cover the shader entirely.
+        bgView.visibility = if (screen == Screen.EFFECTS) View.INVISIBLE else View.VISIBLE
         bgView.playerMode = playerScreen
         bgView.reducedMode = Store.themeAnimation == "reduced"
         bgView.animating = playerScreen && ambientAllowed()
@@ -1247,7 +1261,7 @@ class MainActivity : Activity() {
         pinnedSection = pinned
         col.addView(pinned)
         val status = text("", 13f, Th.textSecondary).apply {
-            setPadding(dp(2), 0, 0, dp(8))
+            setPadding(dp(2), 0, 0, dp(4))
         }
         sourcesStatus = status
         col.addView(status)
@@ -1791,9 +1805,10 @@ class MainActivity : Activity() {
 
     private fun tracksView(): View {
         val source = currentSource ?: return homeView()
+        val isBotSource = source.kind == SourceKind.BOT
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), 0)
+            setPadding(dp(16), if (isBotSource) dp(8) else dp(16), dp(16), 0)
             setBackgroundColor(Color.TRANSPARENT)
         }
         val header = LinearLayout(this).apply {
@@ -1803,8 +1818,9 @@ class MainActivity : Activity() {
         header.addView(iconButton(Icon.CHEVRON_RIGHT, Th.textPrimary, R.string.back, 26) {
             showTab(Screen.SOURCES)
         }.apply { rotation = 180f })
+        val collageDp = if (isBotSource) 44 else 58
         header.addView(tracksCollage(source),
-            LinearLayout.LayoutParams(dp(58), dp(58)).apply { rightMargin = dp(12) })
+            LinearLayout.LayoutParams(dp(collageDp), dp(collageDp)).apply { rightMargin = dp(12) })
         val titles = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         titles.addView(text(source.title, 19f, Th.textPrimary, true).apply {
             maxLines = 2; ellipsize = android.text.TextUtils.TruncateAt.END
@@ -1829,7 +1845,7 @@ class MainActivity : Activity() {
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(12), 0, dp(10))
+            setPadding(0, if (isBotSource) dp(6) else dp(12), 0, if (isBotSource) dp(6) else dp(10))
         }
         actions.addView(primaryButton(getString(R.string.play_all)) {
             if (tracks.isNotEmpty()) Playback.playQueue(this, tracks.toList(), 0)
@@ -1842,6 +1858,13 @@ class MainActivity : Activity() {
         actions.addView(pillButton(getString(R.string.scan_tracks), false) {
             scanSource(source)
         }, LinearLayout.LayoutParams(-2, -2))
+        if (isBotSource) {
+            for (i in 0 until actions.childCount) {
+                (actions.getChildAt(i) as? Button)?.apply {
+                    minHeight = dp(40); minimumHeight = dp(40)
+                }
+            }
+        }
         col.addView(actions)
 
         val scanRow = LinearLayout(this).apply {
@@ -1857,6 +1880,8 @@ class MainActivity : Activity() {
         cancelBtn.visibility = View.GONE
         scanCancelBtn = cancelBtn
         scanRow.addView(cancelBtn)
+        scanRow.visibility = View.GONE
+        scanRowView = scanRow
         col.addView(scanRow)
 
         val search = input(R.string.search_tracks, InputType.TYPE_CLASS_TEXT)
@@ -1889,7 +1914,7 @@ class MainActivity : Activity() {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
-        col.addView(search, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        col.addView(search, LinearLayout.LayoutParams(-1, if (isBotSource) dp(44) else -2).apply { bottomMargin = dp(6) })
 
         val status = text("", 13f, Th.textSecondary).apply {
             setPadding(dp(2), 0, 0, dp(8))
@@ -1907,7 +1932,9 @@ class MainActivity : Activity() {
             // sharing squeezed the replies scroll to ~0 under the SCAM
             // banner; the track list is the flexible part instead, so
             // the input row stays visible even with the keyboard open.
-            col.addView(botSection(source), LinearLayout.LayoutParams(-1, dp(330)).apply {
+            // v0.7.3: replies flex with a floor, input fixed below,
+            // tracks flex. Fixed 330dp pushed input off-screen.
+            col.addView(botSection(source), LinearLayout.LayoutParams(-1, 0, 1.15f).apply {
                 bottomMargin = dp(8)
             })
             col.addView(botInputRow(source), LinearLayout.LayoutParams(-1, -2).apply {
@@ -1978,7 +2005,7 @@ class MainActivity : Activity() {
         frame.addView(jumps, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL or Gravity.END).apply {
             setMargins(0, 0, dp(4), 0)
         })
-        col.addView(frame, LinearLayout.LayoutParams(-1, 0, if (isBot) 1.0f else 1f))
+        col.addView(frame, LinearLayout.LayoutParams(-1, 0, if (isBot) 0.85f else 1f))
         updateTracksStatus()
         updatePositionLabel()
         return col
@@ -3697,13 +3724,33 @@ class MainActivity : Activity() {
                 toast(getString(R.string.fx_fallback))
                 null
             }
-            if (gl != null) {
-                if (gl.parent != null && gl.parent !== frame) {
-                    // Never move a live GLSurfaceView between parents.
-                    disposeShader()
+            var glView = gl
+            if (glView != null && glView.parent != null && glView.parent !== frame) {
+                // Never move a live GLSurfaceView between parents:
+                // dispose and create fresh instead of silent fallback.
+                Logg.log("ShaderFx view had stale parent, recreating fresh")
+                disposeShader()
+                glView = try {
+                    ShaderFxView(this).also { v ->
+                        v.onFailure = {
+                            shaderFailed = true
+                            disposeShader()
+                            toast(getString(R.string.fx_fallback))
+                            if (screen == Screen.EFFECTS) renderContent()
+                        }
+                        shaderView = v
+                    }
+                } catch (t: Throwable) {
+                    Logg.log("ShaderFx recreate failed: ${t.javaClass.simpleName}: ${t.message}")
                     shaderFailed = true
                     useShader = false
-                } else {
+                    toast(getString(R.string.fx_fallback))
+                    null
+                }
+            }
+            if (glView != null) {
+                run {
+                    val gl = glView
                     gl.preset = Store.effectsPreset
                     gl.animating = ambientAllowed()
                     if (gl.parent == null) {
@@ -3713,6 +3760,13 @@ class MainActivity : Activity() {
             }
         }
         if (!useShader) {
+            frame.setBackgroundColor(Th.bg)
+            if (shaderFailed) {
+                frame.addView(text(getString(R.string.fx_fallback), 13f, Th.textSecondary).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(24), dp(120), dp(24), 0)
+                }, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            }
             val wave = ReactiveWaveView(this).apply {
                 waveEnabled = waveAllowed()
                 mode = if (Store.visualizerType == "off") "bars" else Store.visualizerType
@@ -3726,15 +3780,19 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER_HORIZONTAL
             setPadding(dp(24), dp(36), dp(24), 0)
         }
-        titles.addView(text(t.title, 24f, Th.textPrimary, true).apply {
+        val fxTitle = text(t.title, 24f, Th.textPrimary, true).apply {
             gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        titles.addView(text(
+        }
+        effectsTitleText = fxTitle
+        titles.addView(fxTitle)
+        val fxArtist = text(
             t.performer.ifBlank { getString(R.string.unknown_artist) },
             15f, Th.accent, true
-        ).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) })
+        ).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) }
+        effectsArtistText = fxArtist
+        titles.addView(fxArtist)
                 val presetLabel = text(
             getString(R.string.effects_current, getString(fxPresetNameRes(Store.effectsPreset))),
             14f, Th.textPrimary, true
@@ -3794,7 +3852,6 @@ class MainActivity : Activity() {
                             shaderView?.preset = value
                             effectsPresetLabel?.text = getString(
                                 R.string.effects_current, getString(labelRes))
-                            toast(getString(labelRes))
                             effectsControlsVisible = true
                             effectsBottom?.visibility = View.VISIBLE
                             scheduleEffectsHide()
@@ -3861,6 +3918,7 @@ class MainActivity : Activity() {
     private fun setScanUi(running: Boolean, label: String = "") {
         scanStatus?.text = label
         scanCancelBtn?.visibility = if (running) View.VISIBLE else View.GONE
+        scanRowView?.visibility = if (running || label.isNotBlank()) View.VISIBLE else View.GONE
     }
 
     private fun scanResultDialog(total: Int, available: Int, unavailable: List<Track>, fresh: Int) {
@@ -4127,7 +4185,7 @@ class MainActivity : Activity() {
         botRepliesBox = replies
         val scroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = true
-            minimumHeight = dp(170)
+            minimumHeight = dp(110)
             addView(replies, ViewGroup.LayoutParams(-1, -2))
         }
         botRepliesScroll = scroll
