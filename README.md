@@ -2,8 +2,12 @@
 
 **Music from your chats, rooms and channels.**
 
-TGWave is an unofficial, independent music player for your Telegram
-account. Pick a source — a group room, a channel, a bot, a private chat
+<p align="center">
+  <strong>Android</strong> · version 0.6 · <a href="https://github.com/Ivldeonis/TGwave/releases/tag/V0.6">Download the APK</a> · Windows version planned
+</p>
+
+TGWave is an unofficial, independent **Android** music player for your
+Telegram account. Pick a source — a group room, a channel, a bot, a private chat
 or Saved Messages — and play its music with progressive streaming, a
 managed cache, background playback, favorites and your own playlists.
 
@@ -26,11 +30,15 @@ managed cache, background playback, favorites and your own playlists.
 
 ## Download
 
-Current version: **0.6**.
+Current version: **0.6** for Android.
 
-Get the ready-made APK from this repository's **Releases** page and
-verify it against the `SHA256SUMS` file in the same release before
-installing.
+**[Download TGWave 0.6 for Android (APK, 11.1 MB)](https://github.com/Ivldeonis/TGwave/releases/download/V0.6/tgwave-0.6.apk)**
+
+Release page with notes and all files:
+https://github.com/Ivldeonis/TGwave/releases/tag/V0.6
+
+SHA-256 of `tgwave-0.6.apk`:
+`ae235db48efcb1e891919315b089e353a7ef69831d61ce94fe27328b15810d00`
 
 Requirements: Android 9 or newer, arm64 device. There is no build for
 other architectures yet.
@@ -38,6 +46,14 @@ other architectures yet.
 Sign-in happens inside the app, by you, with your phone number and the
 code Telegram sends you (2FA password supported). Never give your
 login code or password to anyone else.
+
+## Platforms
+
+| Platform | Status |
+| --- | --- |
+| **Android 9+ (arm64)** | Available now — [download the APK](https://github.com/Ivldeonis/TGwave/releases/download/V0.6/tgwave-0.6.apk) |
+| **Windows** | Planned for the future, after the Android version. There is no Windows build yet; the core logic and file formats (JSON playlists and themes, external strings) are kept portable so a desktop version stays possible. |
+
 
 ## Status
 
